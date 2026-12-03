@@ -1,0 +1,332 @@
+# Tessera Studio manual
+
+> The same text as the in-app manual (Help menu or F1), written by `TesseraStudio.exe --dump-manual`.
+
+## Contents
+
+1. [Getting started](#start)
+2. [The window and layouts](#layout)
+3. [The 3D view](#preview)
+4. [Edit: blocks and textures](#edit)
+5. [Block states](#states)
+6. [Model](#model)
+7. [UV editor](#uv)
+8. [Paint](#paint)
+9. [Layers](#layers)
+10. [Animations](#anim)
+11. [Light](#light)
+12. [In game and the live link](#game)
+13. [Check](#check)
+14. [Settings](#settings)
+15. [Keyboard shortcuts](#keys)
+
+<a id="start"></a>
+
+## Getting started
+
+Tessera Studio makes Tessera resource packs: block models, connected textures, item rules and shader maps, exported as a `.mcpack` for Bedrock.
+
+### Start from nothing
+- File → New pack (`Ctrl+N`): give it a name, a description and a place.
+- **+ Import textures** (`Ctrl+I`) puts PNG files in the pack; you can also drop PNG files on the window.
+- **+ Add block** (`Ctrl+B`): pick a vanilla block, a shape (same on all sides, column, top/bottom/side, with a front, cross for plants, or a custom model) and a texture for each slot.
+
+### Open a pack
+- File → Open folder (`Ctrl+O`) or Open .mcpack; folders, `.mcpack` and `.zip` files can also be dropped on the window.
+- A `.mcpack` can only be viewed; to edit it, use File → Unpack to a folder… first.
+- The start page lists recent packs.
+
+### Saving and exporting
+- Changes to models, states and paintings are saved into the pack folder's files. Paintings can save by themselves (Settings).
+- When another program changes the pack's files, Studio reloads by itself (can be turned off in Settings; `F5` reloads by hand).
+- File → Export .mcpack (`Ctrl+E`) makes a file the game can import.
+
+> No vanilla files need preparing: Studio reads vanilla pictures from the installed Bedrock game (LeviLauncher or the Xbox app). If it is not found, set its folder in Settings → Vanilla assets.
+
+<a id="layout"></a>
+
+## The window and layouts
+
+### Modes
+The tabs at the top right switch the working mode. Each mode has its own layout, remembered separately:
+- **Edit**: choose blocks, see them in 3D, change state settings and textures.
+- **Model**: a big 3D view, the parts list and the UV editor.
+- **Paint**: a big canvas, tools, colours and layers.
+- **Light**: each picture's metalness, roughness, emission and normals, lit by the sun and light blocks.
+- **In game**: what Tessera bakes for the game.
+
+### Moving panels
+- Drag a panel's tab to move it. While dragging, big drop zones show where it will go: near the left, right, top or bottom edge of a panel it docks on that side; in the middle it joins that panel as a tab; over empty space it floats.
+- Drag the edges between panels to resize them.
+- The Windows menu reopens closed panels; Reset layout puts everything back.
+
+### The left drawer
+- The blocks, models and textures lists live in a drawer on the left. Click one of its upright tabs to open it, click the open tab again to close it.
+- In Settings it can close by itself when you switch to Model, Paint, Light or In game, when the canvas opens, or once you start working in the view.
+
+### (?) and the manual
+- Hover a "(?)" on a panel for an explanation; clicking some of them opens the matching chapter of this manual.
+- Open the manual from the Help menu or with `F1`; choose a chapter on the left, search at the top.
+
+<a id="preview"></a>
+
+## The 3D view
+
+### Controls
+- Left drag: turn.
+- Middle drag or `Shift`+left drag: pan.
+- Wheel or `PageUp` / `PageDown`: zoom.
+- Arrow keys: move the view; `Home`: reset it.
+- Click: pick that face; its texture shows on the right. `Esc` clears the pick.
+
+### Buttons at the top right
+- **3D / Unfolded**: Unfolded lays the block's face textures out flat.
+- **Camera**: front, side, top, angle.
+- Hover the "?" at the bottom right for the controls; click it to open this chapter.
+
+### Dropping things on the view
+- Drag a picture from the textures list onto a face to make that face use it.
+- Drag a model from the models list onto the view to make the shown block state use it.
+
+> The View menu switches 3D / Unfolded and cameras and shows or hides the XYZ axes and compass; the ground grid and block outline are in Settings → Preview.
+
+<a id="edit"></a>
+
+## Edit: blocks and textures
+
+### The blocks list
+- Blocks on the left lists the pack's blocks; you can also search every vanilla block. A green dot means the pack has settings for it.
+- A block's state (facing, powered and so on) is chosen with the drop-downs above the view.
+
+### Textures
+- Click a face in the view: Details on the right shows its texture, where it comes from (this pack or vanilla) and which blocks use it.
+- **Edit** opens it in your image editor; **Replace…** swaps in another PNG; **Show in Explorer**; **Delete** (to the Recycle Bin).
+- Editing or replacing a vanilla picture first puts the pack's own copy in the pack; the game itself is never changed.
+- When several faces share a picture, **Change only this face** gives this face a copy of its own.
+- **+ New texture** in the textures list makes a blank picture. Double-click a picture in the list to open it on the canvas; its right-click menu has Paint, Open in another program, Open .mcmeta (animation) and more.
+
+### JSON
+- The "{} JSON" buttons next to state settings and models, and JSON files in Folder, open in the JSON panel to read or change. Errors point at the line; fix them to save.
+
+<a id="states"></a>
+
+## Block states
+
+With a block chosen, Block states in Details decides which model each state uses and how it is turned.
+
+- **Model**: the model of this state; click to choose another.
+- **X turn / Y turn**: 0, 90, 180 or 270 degrees.
+- **uvlock**: Tessera does not apply it yet; in game textures turn with the model.
+- **+ Random alternative**: several models for one state, picked at random by the game; a bigger **Weight** shows up more often.
+- **Copy setting / Paste setting**: moves this state's setting to another state.
+- **Apply to other directions**: a setting for one facing, turned to fit the other facings.
+- **One entry per state**: when one entry covers many states, splits it so each can be changed.
+- For a vanilla block not yet in the pack, press **Add to the pack to edit**.
+
+<a id="model"></a>
+
+## Model
+
+Model mode is for making models: a big 3D view, the parts list and the UV editor. Choosing another block starts editing its model.
+
+### Parts
+- The Parts panel lists every part (cube) of the model; click one to pick it, or click it in the view.
+- Units are pixels; a block is 16. Position and Size, or From and To, can be typed in.
+- **+ Add part / Duplicate / Delete**; `Ctrl+Z` / `Ctrl+Y` undo and redo.
+- **+ New empty model**: a new model with one cube, given to the shown state; add parts from there.
+- For a model that is not in the pack (a vanilla one), press **Put a copy in the pack to edit** first.
+
+### Handles
+- The picked part gets coloured handles: red = X (east), green = Y (up), blue = Z (south), each labelled.
+- Drag an arrow to move along it; drag the small square between two axes to move on that plane; drag a ring to turn; drag the size handles to resize.
+- `W` move, `E` rotate, `R` resize; `X` switches world / local axes; `Alt`+arrow keys or `Alt+PageUp` / `Alt+PageDown` nudge one step.
+- The handle style (arrows, Unity style, thin lines) and size are in Settings → Move handles.
+
+### Steps
+- **Step** above the view sets how many pixels a drag moves at a time. With a step chosen, dots along the axis (or across the plane) show where the part can stop while dragging; the yellow dot is the next one.
+- Hold `Shift` while dragging for a quarter step, `Ctrl` for no snapping.
+
+### Quick placing
+- **Quick placing** in the Parts panel: for each axis, To west / Middle / To east (Y: To bottom / Middle / To top; Z: To north / Middle / To south) puts the part against that side of the block or in its middle in one click; the pivot moves with it.
+
+### Rotation
+- A part turns around one axis at a time, at most ±45 degrees in 22.5-degree steps (a limit of the game's model format).
+- **Rescale with the angle** enlarges a turned part to fill its original extent.
+
+### Extrude a picture into 3D
+- Choose a picture and a thickness: every opaque pixel becomes a small block with depth, like a held item, which you can adjust afterwards.
+
+<a id="uv"></a>
+
+## UV editor
+
+The UV says which area of the picture each face of a part shows.
+
+- Choose a part in the view or the parts list: the UV editor shows its picture and the box each face uses.
+- Down / Up / North / South / West / East at the top choose the face.
+- Drag a box to move it; drag its lower right corner to size it; it snaps to pixels. One drag is one undo step.
+- **Picture turn**: turns this face's picture by 0 / 90 / 180 / 270 degrees.
+- **Automatic UV**: removes this face's uv so it follows the part's size.
+
+> UVs can also be moved while painting: with the Move tool, drag the yellow box on the canvas to move the area this face uses (the model changes, the picture does not).
+
+<a id="paint"></a>
+
+## Paint
+
+Paint mode: a big canvas, tools, colours, layers, the textures list and a small view.
+
+### Starting to paint
+- Click a picture in Textures, or a face in the view, to open it on the canvas.
+- The canvas follows what you pick: choose another block or click another face in any mode and the canvas switches to that face's picture (saving the one before).
+- You can also paint right on the model in the 3D view: left button paints, right drag turns.
+
+### The canvas
+- Left button paints, right button picks a colour, the wheel zooms, the middle button pans. The "(?)" in the canvas's lower left corner shows this.
+
+### Tools
+- **Pencil** (`B`), **Eraser** (`E`), **Fill** (`G`), **Picker** (`I`), **Select** (`M`), **Move** (`V`).
+- **Brush** size (`[` `]`), **Mirror**.
+- **Whole picture / Selection**: Flip H, Flip V, Rotate 90°, Copy, Cut, Paste, Select all.
+- Pictures copied in other programs can be pasted; drag the paste into place and press `Enter`.
+- `Ctrl+S` saves, `Ctrl+Z` / `Ctrl+Y` undo and redo, `Delete` clears the selection.
+- **Open in another program** hands the picture to your usual image editor.
+
+### Colours
+- A colour picker, recently used colours and the colours in this picture; side by side when the panel is wide enough.
+
+### Arranging the panels
+- Every panel's tab can be dragged elsewhere, joined with others as tabs or floated.
+- Right-click a panel's empty space: **Into the right drawer** or **Hide this panel**. Panels in the drawer become upright buttons on the right edge; click one to pull it out.
+- The Windows menu shows, hides or drawers each panel; Reset layout puts everything back.
+- The Frames panel only shows for animated pictures; to animate one, press **Make it move…** in the tools.
+
+<a id="layers"></a>
+
+## Layers
+
+A layer is a see-through picture over a face, painted on its own; the picture below is not changed.
+
+- **+ Layer on this face**: a new PNG in the pack, and a part with just this face on top in the model.
+- **+ Layer on the whole part**: every face of the part gets a layer, lined up with the picture below.
+- **Up / Down**, rename, hide in Studio only (the pack is unchanged).
+- **Merge down**: paints this layer into the picture below (only where it shows), then removes the layer. Everything else using that picture changes too.
+- **Make it a part of its own**: no longer a layer but an ordinary part you can move separately.
+- **Delete layer**: removes it from the model; its PNG stays in the pack.
+- **Show the other layers on the canvas** lets you paint while seeing what is below.
+
+<a id="anim"></a>
+
+## Animations
+
+An animation is a column of frames, top to bottom, in one picture, plus a `.mcmeta` with the timing.
+
+- Only square pictures can be animated. **Make it move…** adds a second frame and opens the Frames panel.
+- **+ Blank frame / Duplicate / Earlier / Later / Delete frame**.
+- **Each frame** is in game ticks (20 per second).
+- **Interpolate**: the game blends smoothly from frame to frame; playing here shows it too.
+- **Onion skin**: shows the previous (red) and next (blue) frames faintly, to line things up.
+- `,` `.` step to the previous / next frame; **Play** shows it moving.
+
+<a id="light"></a>
+
+## Light
+
+Light mode sets each picture's shader maps and lights the view with the game's sun, moon and light blocks.
+
+### Shader maps
+- Click a face in the view or choose a picture in the textures list; **Shader maps** then works on that picture.
+- The five small pictures at the top: colour, normal, metal, glow, rough.
+- **Apply to**: all, bright pixels or dark pixels (split by **Threshold**), e.g. to make only the bright parts glow.
+- **Metal / Not metal**, **Roughness**, **Emission**: set the values.
+- **Normals (bumps)**: **From the colours** makes bumps from light and dark, **Strength** sets their depth; **Flat again** clears them.
+- **Paint normals / Paint the specular map** open the maps on the canvas to paint by hand.
+- **Delete the maps**; `Ctrl+Z` undoes.
+- **Import from a shader pack…**: choose a LabPBR pack folder (unzipped first); its `*_n.png` and `*_s.png` maps are copied in, ones already here are kept.
+
+> Saved as LabPBR: `name_n.png` (normal) and `name_s.png` (specular). In game Tessera turns them into Bedrock texture sets, seen with Vibrant Visuals and other graphics that support them.
+
+### Sun, time and weather
+- The view shows the game's sun (the moon at night) and its path across the sky. Drag the sun to change the time and facing.
+- The **Time** slider, or **Sunrise / Noon / Sunset / Midnight**. From 6 to 18 it is the sun, otherwise the moon.
+- **Facing**: where the sun rises; **Strength**: how strong the light is overall.
+- **Weather**: clear, rain (darker, surfaces wet and shiny), thunder (darker still, with lightning).
+- The background turns the colour of the sky for the time and weather.
+
+### Light blocks
+- Choose **Light block**, set its **Light level** (0–15) and press **+ Place**. Torches, lanterns, glowstone, sea lanterns, soul torches and redstone torches are there too, each with its in-game brightness and colour.
+- Up to 4. Each one's level can be changed in the list; × removes it.
+- Drag a light block in the view to move it across; hold `Shift` while dragging to move it up and down. The line below it points at the ground.
+
+<a id="game"></a>
+
+## In game and the live link
+
+### In game
+- In game mode shows what Tessera bakes for the game, updated after saving. It can only be looked at, not changed.
+
+### Preview in the game
+- File → Preview in the game: choose a game with Tessera (a LeviLauncher instance with `mods/Tessera`). The pack is linked into that game's Tessera pack folder (not copied).
+- Saved changes go to the game when you press **Apply to the game** at the top; it reloads in the world within a few seconds and pauses meanwhile.
+- **Apply every save at once** is possible, but each save reloads everything, which is less stable.
+- An older Tessera does not reload by itself: update it, or press `F3+R` in the world.
+
+<a id="check"></a>
+
+## Check
+
+The Check tab lists problems found while baking and textures that cannot be found; look at it before exporting.
+
+- At the top: how many rules, blocks and textures there are.
+- **Problems**: mistakes in settings, missing models and anything else the bake found.
+- **Textures not found**: pictures neither the pack nor the game has; they show as magenta checks in the view. Click a name to show that texture in Details.
+
+<a id="settings"></a>
+
+## Settings
+
+Settings is in the menu bar at the top.
+
+### General
+- **Language**: 繁體中文, 简体中文, English.
+- **Interface size**.
+- **Closing the left drawer by itself**: when switching modes or opening the canvas, or once you start working in the view.
+- **Auto reload**, **saving paintings by themselves** (2 s after the last stroke).
+- **Image editor**: the system default (Paint etc.) or another program.
+
+### Preview
+- Background, ground grid, block outline, turn speed, inverted left/right or up/down drag.
+
+### Move handles
+- Handle style (arrows, Unity style, thin lines), size and default axes (world / local).
+
+### Vanilla assets
+- Bedrock game folder: found automatically or set by hand.
+
+### Shortcuts
+- Every action's key can be changed: click it and press the new key (`Esc` cancels); keys can also be cleared or reset.
+
+<a id="keys"></a>
+
+## Keyboard shortcuts
+
+### General
+- `Ctrl+N` new pack · `Ctrl+O` open folder · `Ctrl+I` import textures · `Ctrl+B` add block · `Ctrl+E` export · `F5` reload · `F1` manual
+- `Ctrl+C` / `Ctrl+V` copy and paste (textures, models, state settings, canvas)
+
+### The view
+- Arrow keys move the view · `PageUp` / `PageDown` zoom · `Home` reset view · `Esc` clear the pick · `Backspace` back
+- `Q` pick faces · `P` paint
+
+### Model
+- `W` move · `E` rotate · `R` resize · `X` world / local axes
+- `Alt`+arrow keys, `Alt+PageUp` / `Alt+PageDown` nudge the part one step
+- While dragging: `Shift` quarter steps, `Ctrl` no snapping · `Ctrl+Z` / `Ctrl+Y` undo and redo
+
+### Paint
+- `B` pencil · `E` eraser · `G` fill · `I` picker · `M` select · `V` move
+- `[` `]` brush size · `,` `.` previous / next frame
+- `Ctrl+Z` / `Ctrl+Y` undo and redo · `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut, paste · `Ctrl+A` select all · `Delete` clear · `Enter` drop a paste · `Ctrl+S` save
+- Move tool: arrow keys nudge pixels (`Shift`: 4 at a time)
+
+> Keys can be changed in Settings → Shortcuts; these are the defaults.
