@@ -4,13 +4,17 @@ A desktop editor for [Tessera](https://github.com/AFAlimru/Tessera) resource pac
 
 製作 [Tessera](https://github.com/AFAlimru/Tessera) 材質包的桌面工具。
 
-> **0.1.0-alpha.1 — first pre-release.** Expect rough edges; back up your packs. 第一個預發布版，請先備份材質包。
+> **0.1.0-alpha.2 — pre-release.** Expect rough edges; back up your packs. 預發布版，請先備份材質包。
 
 ## Download / 下載
 
 Windows 10/11 x64. Get `TesseraStudio-…-win-x64.zip` from [Releases](https://github.com/AFAlimru/Tessera-Studio/releases), unzip and run `TesseraStudio.exe`. It needs the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most PCs already have. Vanilla pictures are read from your installed Bedrock game (LeviLauncher or the Xbox app).
 
 從 [Releases](https://github.com/AFAlimru/Tessera-Studio/releases) 下載 zip，解壓後執行 `TesseraStudio.exe`。需要 Microsoft Visual C++ 可轉散發套件（x64，多數電腦已經有）。原版材質從電腦上已安裝的基岩版讀取。
+
+From 0.1.0-alpha.2 on, the program updates itself: it tells you when a newer version is out and swaps itself in with one click (Help → Check for updates...).
+
+從 0.1.0-alpha.2 起可以在程式內更新：有新版時會提醒，按一下就會下載並換成新版（說明 → 檢查更新…）。
 
 ## What it does / 功能
 

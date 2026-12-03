@@ -43,6 +43,8 @@ public:
     // Every vanilla block's default state as the editor draws it, one line each (--scan).
     bool scanVanilla(std::filesystem::path const& out);
     void importPbr(std::filesystem::path const& dir); // (tests) copies a LabPBR folder's maps in
+    // Looks for a newer version (when allowed in the settings); `feed` replaces the GitHub address (tests).
+    void checkForUpdates(std::string const& feed = {});
 
 private:
     struct Impl;

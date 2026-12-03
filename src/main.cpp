@@ -249,7 +249,7 @@ struct Args {
     std::optional<fs::path> script;
     bool                    compare = false, noJava = false;
     std::optional<fs::path> scan, pbrImport, dumpManual;
-    std::string             lang;
+    std::string             lang, updateFeed;
     int                     w = 1440, h = 900;
 };
 
@@ -282,6 +282,7 @@ Args parseArgs() {
             a.pick = std::pair{x, y};
         }
         else if (s == L"--lang") a.lang = toUtf8(next());
+        else if (s == L"--update-feed") a.updateFeed = toUtf8(next());
         else if (s == L"--size") {
             std::wstring const v = next();
             swscanf_s(v.c_str(), L"%dx%d", &a.w, &a.h);
@@ -373,6 +374,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     tessera::ui::fonts::setSimplified(language() == Lang::Hans);
     if (args.open) app.openPath(*args.open);
     if (args.check) app.showTab("check");
+    if (!args.updateFeed.empty() || (!args.shot && !args.script)) app.checkForUpdates(args.updateFeed);
 
     ULONGLONG const started = GetTickCount64();
     std::vector<ScriptStep> script = args.script ? loadScript(*args.script) : std::vector<ScriptStep>{};

@@ -75,6 +75,9 @@ Settings loadSettings() {
     s.bedrockFolder = pathOf(j.value("bedrockFolder", std::string{}));
     s.liveGame      = pathOf(j.value("liveGame", std::string{}));
     s.liveAuto      = j.value("liveAuto", false);
+    s.updateCheck   = j.value("updateCheck", true);
+    s.updatePre     = j.value("updatePre", true);
+    s.updateSkip    = j.value("updateSkip", std::string{});
     if (auto r = j.find("recent"); r != j.end() && r->is_array())
         for (auto const& p : *r)
             if (p.is_string()) s.recent.push_back(pathOf(p.get<std::string>()));
@@ -112,6 +115,9 @@ void saveSettings(Settings const& s) {
     j["bedrockFolder"] = u8(s.bedrockFolder);
     j["liveGame"]      = u8(s.liveGame);
     j["liveAuto"]      = s.liveAuto;
+    j["updateCheck"]   = s.updateCheck;
+    j["updatePre"]     = s.updatePre;
+    j["updateSkip"]    = s.updateSkip;
     j["recent"]        = Json::array();
     for (auto const& p : s.recent) j["recent"].push_back(u8(p));
     j["newPackDir"] = u8(s.newPackDir);

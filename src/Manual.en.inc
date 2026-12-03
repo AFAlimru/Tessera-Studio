@@ -245,6 +245,14 @@ Settings is in the menu bar at the top.
 - **Closing the left drawer by itself**: when switching modes or opening the canvas, or once you start working in the view.
 - **Auto reload**, **saving paintings by themselves** (2 s after the last stroke).
 - **Image editor**: the system default (Paint etc.) or another program.
+- **Look for a newer version on start**, **Include test versions**.
+
+## Updating
+- When a newer version is out, a green "New version …" appears in the menu bar; click it to see what changed.
+- **Download and update** puts the new program in place; **Restart** to use it, or choose Later and it starts the next time.
+- **Skip this version** stops the reminder for that version (later ones are still offered).
+- Help → Check for updates... looks any time; the bottom of that menu shows your version.
+- Updating only replaces `TesseraStudio.exe` (and the manual in `docs`); your settings and packs stay as they are.
 
 ## Preview
 - Background, ground grid, block outline, turn speed, inverted left/right or up/down drag.

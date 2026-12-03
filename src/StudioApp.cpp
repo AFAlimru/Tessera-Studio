@@ -6,6 +6,7 @@
 #include "JavaModel.h"
 #include "Keys.h"
 #include "Manual.h"
+#include "Updater.h"
 #include "ModelImport.h"
 #include "PackEdit.h"
 #include "PackKit.h"
@@ -275,6 +276,23 @@ struct StudioApp::Impl {
     int                  capturing = -1; // the action waiting for a new key in the settings
     int                  settingsPage = 0;
     bool                 closeAsked = false, quitNow = false; // closing the window with an unsaved painting
+
+    // Updating: the check and the download run on their own threads and leave their results here.
+    struct UpdState {
+        std::mutex                    mu;
+        std::atomic<int>              check{0}; // 0 none, 1 running, 2 answer waiting
+        bool                          checkOk = false;
+        std::vector<update::Release>  list;
+        std::string                   checkError;
+        std::atomic<int>              phase{0}; // 0 idle, 1 downloading, 2 installed, 3 failed
+        std::atomic<uint64_t>         done{0}, total{0};
+        std::string                   error;
+    };
+    std::shared_ptr<UpdState>      upd = std::make_shared<UpdState>();
+    std::string                    updFeed = update::defaultFeed();
+    std::optional<update::Release> updAvail;
+    std::string                    updMsg; // why the check found nothing (an error), else empty
+    bool                           updOpen = false, updManual = false, updChecked = false;
     double               lastStroke = 0;
     bool                 flatView  = false; // the block's faces unfolded instead of 3D
 
@@ -1796,7 +1814,20 @@ struct StudioApp::Impl {
                 fonts::note(c.title);
                 if (ImGui::MenuItem(c.title)) openManual(c.id);
             }
+            ImGui::Separator();
+            if (ImGui::MenuItem(t.updCheckMenu)) startUpdateCheck(true);
+            std::string const ver = tr(t.updVersionNow, update::currentVersion());
+            fonts::note(ver);
+            ImGui::MenuItem(ver.c_str(), nullptr, false, false);
             ImGui::EndMenu();
+        }
+        // A newer version waits (or is in place and needs a restart).
+        if (updAvail || upd->phase == 2) {
+            std::string const label = upd->phase == 2 ? std::string(t.updRestartNow) : tr(t.updAvailable, updAvail->version);
+            fonts::note(label);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ore::color::GreenEdge));
+            if (ImGui::MenuItem(label.c_str())) updOpen = true;
+            ImGui::PopStyleColor();
         }
         // Linked to a game: saved changes go there when asked (the count of waiting ones).
         if (liveActive() && !settings.liveAuto) {
@@ -6002,6 +6033,127 @@ struct StudioApp::Impl {
         ImGui::EndPopup();
     }
 
+    void startUpdateCheck(bool manual) {
+        if (manual) updManual = true, updOpen = true;
+        if (upd->check == 1 || upd->phase == 1) return;
+        upd->check = 1;
+        std::thread([s = upd, feed = updFeed] {
+            std::string err;
+            auto        list = update::fetchReleases(feed, err);
+            std::lock_guard lock(s->mu);
+            s->checkOk = list.has_value();
+            s->list    = list ? std::move(*list) : std::vector<update::Release>{};
+            s->checkError = err;
+            s->check   = 2;
+        }).detach();
+    }
+
+    void updateTick() {
+        if (upd->check != 2) return;
+        std::lock_guard lock(upd->mu);
+        upd->check = 0;
+        updChecked = true;
+        updMsg     = upd->checkOk ? std::string() : upd->checkError;
+        if (upd->checkOk) updAvail = update::newestAbove(upd->list, settings.updatePre, updManual ? std::string() : settings.updateSkip);
+    }
+
+    void startInstall() {
+        if (!updAvail || upd->phase == 1) return;
+        upd->phase = 1, upd->done = 0, upd->total = 0;
+        std::thread([s = upd, r = *updAvail] {
+            std::string err;
+            bool const  ok = update::install(r, [&](uint64_t d, uint64_t n) { s->done = d, s->total = n; }, err);
+            {
+                std::lock_guard lock(s->mu);
+                s->error = err;
+            }
+            s->phase = ok ? 2 : 3;
+        }).detach();
+    }
+
+    void restartForUpdate() {
+        if (painter.isOpen() && painter.dirty()) savePainter();
+        savePartsNow();
+        if (update::restart()) quitNow = true;
+        else setMessage(T().updRestartFailed, true);
+    }
+
+    void updateDialog() {
+        auto& t = T();
+        if (!beginDialog("##update", updOpen, 560)) return;
+        int const phase = upd->phase;
+        ore::text(t.updTitle, ore::color::Text, fonts::title());
+        ImGui::Spacing();
+        if (upd->check == 1 && phase == 0) {
+            ore::text(t.updChecking, ore::color::TextDim);
+        } else if (!updAvail) {
+            std::string const msg = updMsg.empty() ? tr(t.updLatest, update::currentVersion()) : tr(t.updCheckFailed, updMsg);
+            fonts::note(msg);
+            ore::textWrapped(msg.c_str());
+        } else {
+            std::string const head = tr(t.updVersions, update::currentVersion(), updAvail->version);
+            fonts::note(head);
+            ore::textWrapped(head.c_str());
+            if (updAvail->prerelease) ore::text(t.updPreNote, ore::color::Yellow);
+            ImGui::Spacing();
+            ore::text(t.updNotes, ore::color::TextDim);
+            fonts::note(updAvail->notes);
+            ImGui::BeginChild("##updNotes", {0, ore::s(220)}, ImGuiChildFlags_Borders);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(updAvail->notes.empty() ? "-" : updAvail->notes.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndChild();
+            ImGui::Spacing();
+            if (phase == 1) {
+                uint64_t const d = upd->done, n = upd->total;
+                ImGui::ProgressBar(n ? float(double(d) / double(n)) : 0.f, {-1, 0}, tr(t.updDownloading, d / 1024, n / 1024).c_str());
+            } else if (phase == 2) {
+                ore::textWrapped(t.updDone);
+                ImGui::Spacing();
+                if (ore::button("##updRestart", t.updRestart, ore::Variant::Primary)) restartForUpdate();
+                ImGui::SameLine();
+                if (ore::button("##updLater2", t.updLater)) updOpen = false;
+            } else {
+                if (phase == 3) {
+                    std::string err;
+                    {
+                        std::lock_guard lock(upd->mu);
+                        err = upd->error;
+                    }
+                    std::string const msg = tr(t.updFailed, err);
+                    fonts::note(msg);
+                    ore::textWrapped(msg.c_str(), ore::color::Red);
+                    ImGui::Spacing();
+                }
+                if (ore::button("##updDo", phase == 3 ? t.updRetry : t.updDo, ore::Variant::Primary)) startInstall();
+                ImGui::SameLine();
+                if (ore::button("##updLater", t.updLater)) updOpen = false;
+                ImGui::SameLine();
+                if (ore::button("##updSkip", t.updSkip)) {
+                    settings.updateSkip = updAvail->tag;
+                    saveSettings(settings);
+                    updAvail.reset();
+                    upd->phase = 0;
+                    updOpen    = false;
+                }
+                if (!updAvail) {
+                    ImGui::EndPopup();
+                    return;
+                }
+                if (!updAvail->page.empty()) {
+                    ImGui::SameLine();
+                    if (ore::button("##updPage", t.updPage)) ShellExecuteW(nullptr, L"open", wide(updAvail->page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            }
+        }
+
+        if (!updAvail || upd->check == 1) {
+            ImGui::Spacing();
+            if (ore::button("##updClose", t.close) || ImGui::IsKeyPressed(ImGuiKey_Escape)) updOpen = false;
+        } else if (phase != 1 && ImGui::IsKeyPressed(ImGuiKey_Escape)) updOpen = false;
+        ImGui::EndPopup();
+    }
+
     void newPackDialog() {
         auto& t = T();
         if (!beginDialog("##newpack", newPackOpen, 520)) return;
@@ -6258,6 +6410,8 @@ struct StudioApp::Impl {
         changed |= ImGui::Checkbox(t.drawerOnMode, &settings.drawerOnMode);
         changed |= ImGui::Checkbox(t.drawerAuto, &settings.drawerAuto);
         changed |= ImGui::Checkbox(t.autoSave, &settings.autoSave);
+        changed |= ImGui::Checkbox(t.updCheckSetting, &settings.updateCheck);
+        changed |= ImGui::Checkbox(t.updPreSetting, &settings.updatePre);
         row(t.externalEditor);
         std::string const ed = settings.editor.empty() ? std::string(t.systemDefault) : u8(settings.editor.filename());
         ImGui::AlignTextToFramePadding();
@@ -6401,6 +6555,7 @@ void StudioApp::init(HWND window, ID3D11Device* device, ID3D11DeviceContext* con
     m->device   = device;
     m->context  = context;
     m->settings = loadSettings();
+    update::cleanupOld();
     setLanguage(m->settings.lang.value_or(systemLanguage()));
     fonts::setSimplified(language() == Lang::Hans);
     m->preview.init(device, context);
@@ -6496,6 +6651,7 @@ void StudioApp::openDialog(std::string const& name) {
             if (!m->shapeOf(b, st)) out << b << std::endl;
         }
     } else if (name == "settings") m->settingsOpen = true;
+    else if (name == "update") m->startUpdateCheck(true);
     else if (name == "manual" || name.starts_with("manual:")) openManual(name.size() > 7 ? name.c_str() + 7 : nullptr);
     else if (name == "addblock") m->startAddBlock();
     else if (name == "newpack") m->startNewPack();
@@ -6641,6 +6797,8 @@ void StudioApp::frame(float width, float height) {
     m->settingsDialog();
     m->liveDialog();
     m->closeDialog();
+    m->updateTick();
+    m->updateDialog();
     drawManual();
     if (m->pack) m->liveTick();
     // Paintings save by themselves a moment after the last stroke, when chosen.
@@ -6662,6 +6820,12 @@ bool StudioApp::requestClose() {
 }
 
 bool StudioApp::wantsQuit() const { return m->quitNow; }
+
+void StudioApp::checkForUpdates(std::string const& feed) {
+    if (!feed.empty()) m->updFeed = feed;
+    else if (!m->settings.updateCheck) return;
+    m->startUpdateCheck(false);
+}
 
 void StudioApp::applyStyle(float scale) {
     tessera::ui::ore::applyStyle(scale);

@@ -42,6 +42,9 @@ struct Settings {
     bool                  useJava = false; // an installed Java Edition, read for reference only when chosen
     std::filesystem::path bedrockFolder; // empty: find automatically
     std::filesystem::path liveGame;      // the game shown live (its mods/Tessera folder); empty: none
+    bool                  updateCheck = true;  // look for a newer version on start
+    bool                  updatePre   = true;  // offer test versions (prereleases) too
+    std::string           updateSkip;          // a version the user chose to skip ("v0.1.0-alpha.2")
     bool                  liveAuto = false; // apply every save to the game at once (else on "Apply to the game")
     // places
     std::vector<std::filesystem::path> recent;
