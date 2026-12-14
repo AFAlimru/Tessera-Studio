@@ -328,7 +328,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     wc.lpfnWndProc   = wndProc;
     wc.hInstance     = instance;
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon         = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon         = LoadIconW(instance, MAKEINTRESOURCEW(1)); // src/app.rc
+    wc.hIconSm       = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                                  GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     wc.lpszClassName = L"TesseraStudio";
     RegisterClassExW(&wc);
 
@@ -372,6 +374,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     else if (args.lang == "zh_Hans") setLanguage(Lang::Hans);
     else if (args.lang == "en") setLanguage(Lang::En);
     tessera::ui::fonts::setSimplified(language() == Lang::Hans);
+    if (!args.lang.empty()) app.reloadNames(); // init() loaded them in the settings' language
     if (args.open) app.openPath(*args.open);
     if (args.check) app.showTab("check");
     if (!args.updateFeed.empty() || (!args.shot && !args.script)) app.checkForUpdates(args.updateFeed);

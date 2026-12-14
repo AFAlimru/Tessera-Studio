@@ -3,6 +3,8 @@
 
 #include "BedrockVanilla.h"
 #include "BlockInfo.h"
+#include "CitKit.h"
+#include "CtmKit.h"
 #include "JavaModel.h"
 #include "Keys.h"
 #include "Manual.h"
@@ -809,6 +811,8 @@ struct StudioApp::Impl {
         modelAfterOpen.clear();
         if (!paintAfterOpen.empty()) openPainter(paintAfterOpen), paintAfterOpen.clear();
         viewDirty = true;
+        ctmLoaded = false, ctmDirty = true; // the rules are read again (and the sample drawn with the new pictures)
+        citLoaded = false, citItemList.clear(), citViewFor.clear();
         watcher.watch(pack->folder);
         startBake();
     }
@@ -875,6 +879,8 @@ struct StudioApp::Impl {
         }
         for (auto const& p : baked->result.problems) fonts::note(p);
         viewDirty = true;
+        ctmDirty  = true; // the connected-texture view's quads went too
+        citViewFor.clear(); // ... and the item model view's
     }
 
     // The baked rule the game uses for the shown Java state.
@@ -1302,6 +1308,10 @@ struct StudioApp::Impl {
         lastViewKey = viewKey;
         picked      = -1;
         drawn       = {};
+        if (ctmPaintView(drawn)) { // a connected texture's tile on the canvas: its sample build (quads already set)
+            lastShownKey = viewKey;
+            return;
+        }
         if (gameView && !modelPreview.size()) {
             if (Json const* r = bakedRule()) {
                 drawn.quads = ruleQuads(*r, baked->result.textures);
@@ -1359,6 +1369,7 @@ struct StudioApp::Impl {
     Place here() const { return {javaBlock, jstate, modelPreview, focusTexture}; }
 
     void chooseBlock(std::string const& b) {
+        ctmPaintFor.clear();
         javaBlock = b;
         modelPreview.clear();
         focusTexture.clear();
@@ -1381,16 +1392,21 @@ struct StudioApp::Impl {
         if (it == icons.end()) {
             if (iconBudget <= 0) return ImTextureID(0);
             --iconBudget;
-            Drawn d;
-            int   from = 0;
-            if (auto t = src.readBlockstate(b, &from))
-                if (auto s = Blockstate::parse(*t)) d = drawPlacements(src, store, s->placementsFor(statesOf(b).defaults), b, statesOf(b).defaults);
-            if (d.quads.empty())
-                if (auto shape = shapeOf(b, statesOf(b).defaults)) d = drawPlacements(src, store, shape->placements, b, statesOf(b).defaults);
-            if (d.quads.empty()) d = drawBedrockCube(game.get(), store, b);
-            it = icons.emplace(b, rasterIcon(d.quads, 32)).first;
+            it = icons.emplace(b, rasterIcon(blockDrawn(b).quads, 32)).first;
         }
         return it->second.empty() || !it->second.anyOpaque() ? ImTextureID(0) : preview.texture(&it->second);
+    }
+
+    // A block in its default state: its pack or vanilla model, else its shape, else a plain Bedrock cube.
+    Drawn blockDrawn(std::string const& b) {
+        Drawn d;
+        int   from = 0;
+        if (auto t = src.readBlockstate(b, &from))
+            if (auto s = Blockstate::parse(*t)) d = drawPlacements(src, store, s->placementsFor(statesOf(b).defaults), b, statesOf(b).defaults);
+        if (d.quads.empty())
+            if (auto shape = shapeOf(b, statesOf(b).defaults)) d = drawPlacements(src, store, shape->placements, b, statesOf(b).defaults);
+        if (d.quads.empty()) d = drawBedrockCube(game.get(), store, b);
+        return d;
     }
 
     // A model drawn small (for the models list).
@@ -1841,7 +1857,9 @@ struct StudioApp::Impl {
 
         // The modes, like tabs on the right.
         float modesW = 0;
-        char const* modes[] = {t.editView, t.modelMode, t.paintMode, t.lightMode, t.gameView};
+        // Shown in this order; the numbers are setMode's.
+        static constexpr int order[] = {0, 1, 2, 5, 6, 3, 4};
+        char const* modes[] = {t.editView, t.modelMode, t.paintMode, t.lightMode, t.gameView, t.ctmMode, t.citMode};
         for (char const* m : modes) modesW += ImGui::CalcTextSize(m).x + ore::s(28);
         float const right = ImGui::GetWindowPos().x + width - ImGui::GetStyle().WindowPadding.x;
         if (!message.empty() && ImGui::GetTime() - messageTime < 12) {
@@ -1857,8 +1875,8 @@ struct StudioApp::Impl {
             ImGui::SetCursorScreenPos({right - modesW, ImGui::GetCursorScreenPos().y});
             float const h  = ImGui::GetFrameHeight();
             auto*       dl = ImGui::GetWindowDrawList();
-            int const current = modelMode ? 1 : paintMode ? 2 : lightMode ? 3 : gameView ? 4 : 0;
-            for (int i = 0; i < 5; ++i) {
+            int const current = modelMode ? 1 : paintMode ? 2 : lightMode ? 3 : gameView ? 4 : ctmMode ? 5 : citMode ? 6 : 0;
+            for (int i : order) {
                 ImVec2 const at = ImGui::GetCursorScreenPos();
                 float const  w  = ImGui::CalcTextSize(modes[i]).x + ore::s(28);
                 bool const   on = i == current;
@@ -1871,6 +1889,8 @@ struct StudioApp::Impl {
                 if (on) dl->AddRectFilled({at.x, at.y + h - ore::s(3)}, {at.x + w, at.y + h}, ore::color::GreenEdge);
                 ImVec2 const ts = ImGui::CalcTextSize(modes[i]);
                 dl->AddText({at.x + (w - ts.x) / 2, at.y + (h - ts.y) / 2}, on ? ore::color::Text : ore::color::TextDim, modes[i]);
+                if (i == 6 && hov) ore::tooltip(t.citModeHint);
+                if (i == 5 && hov) ore::tooltip(t.ctmModeHint);
                 if (i == 4 && hov) ore::tooltip(t.gameViewHint);
                 if (i == 3 && hov) ore::tooltip(t.lightModeHint);
                 if (i == 2 && hov) ore::tooltip(t.paintModeHint);
@@ -1887,13 +1907,19 @@ struct StudioApp::Impl {
     }
     // 0 edit, 1 model (the modelling layout), 2 paint (the painting layout), 3 light (shader maps), 4 in game.
     void setMode(int m) {
-        bool const wasGame = gameView;
+        bool const wasGame = gameView, wasCtm = ctmMode, wasCit = citMode;
+        ctmMode   = m == 5;
+        citMode   = m == 6;
         modelMode = m == 1;
         paintMode = m == 2;
         lightMode = m == 3;
         gameView  = m == 4;
         if (m != 0) closeDrawerForWork();
         if (lightMode) tool = 0, focusRequests.clear(), pbrLastPick = picked, pbrLastFocus = focusTexture;
+        if (ctmMode && !wasCtm) enterCtm(); // the view shows the sample build
+        if (wasCtm && !ctmMode) leaveCtm();
+        if (citMode && !wasCit) enterCit();
+        if (wasCit && !citMode) leaveCit();
         if (modelMode) {
             tool = 0;
             focusRequests.clear();
@@ -3213,6 +3239,7 @@ struct StudioApp::Impl {
     }
 
     void startEditing(std::string const& name) {
+        ctmPaintFor.clear();
         savePartsNow();
         editName = normalName(name);
         selPart  = -1;
@@ -3355,16 +3382,12 @@ struct StudioApp::Impl {
     }
 
     // Every opaque pixel of the picture becomes a block of the given thickness, rows merged into runs.
-    void extrude(std::string const& texName, std::string const& var) {
-        if (!editOwn) makeEditable();
-        if (!editOwn) return;
-        java::Image const& img = store.get(texName).image;
-        if (img.empty()) return;
-        int const   w = img.width, h = img.height > img.width && img.height % img.width == 0 ? img.width : img.height; // first frame of a strip
-        float const su = 16.f / float(w), sv = 16.f / float(h), z0 = 8 - extrudeDepth / 2, z1 = 8 + extrudeDepth / 2;
-        auto        solid = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && (img.at(x, y) >> 24) >= 26; };
-        pushPartUndo();
+    static Json extrudedElements(java::Image const& img, std::string const& var, float depth) {
         Json els = Json::array();
+        if (img.empty()) return els;
+        int const   w = img.width, h = img.height > img.width && img.height % img.width == 0 ? img.width : img.height; // first frame of a strip
+        float const su = 16.f / float(w), sv = 16.f / float(h), z0 = 8 - depth / 2, z1 = 8 + depth / 2;
+        auto        solid = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && (img.at(x, y) >> 24) >= 26; };
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w;) {
                 if (!solid(x, y)) {
@@ -3387,6 +3410,15 @@ struct StudioApp::Impl {
                 els.push_back({{"from", {float(x) * su, 16 - float(y + 1) * sv, z0}}, {"to", {float(x1 + 1) * su, 16 - float(y) * sv, z1}}, {"faces", faces}});
                 x = x1 + 1;
             }
+        return els;
+    }
+    void extrude(std::string const& texName, std::string const& var) {
+        if (!editOwn) makeEditable();
+        if (!editOwn) return;
+        java::Image const& img = store.get(texName).image;
+        if (img.empty()) return;
+        pushPartUndo();
+        Json els                   = extrudedElements(img, var, extrudeDepth);
         editJson["elements"]       = els;
         editJson["tessera_studio"] = {{"kind", "extruded"}, {"depth", extrudeDepth}, {"texture", var}};
         selPart                    = -1;
@@ -4999,6 +5031,11 @@ struct StudioApp::Impl {
         setMessage(tr(T().newModelDone, name), false);
     }
 
+    // ---- connected textures mode ----
+#include "CtmMode.inc"
+    // ---- item icons mode ----
+#include "CitMode.inc"
+
     // ---- light mode: shader maps (labPBR "_n" normal, "_s" specular) and the lit view ----
 
     static constexpr char const* kLmBlocks = "###lm_blocks", *kLmTextures = "###lm_textures", *kLmView = "###lm_view", *kLmPbr = "###lm_pbr";
@@ -5433,6 +5470,8 @@ struct StudioApp::Impl {
         if (paintMode) return paintPanels();
         if (modelMode) return modelPanels();
         if (lightMode) return lightPanels();
+        if (ctmMode) return ctmPanels();
+        if (citMode) return citPanels();
         settings.panels[Preview] = true; // older settings may have it off
         for (int p = 0; p < PanelCount; ++p) {
             if (!settings.panels[size_t(p)]) continue;
@@ -5517,8 +5556,8 @@ struct StudioApp::Impl {
             hintMark(t.pmLayoutHint, false, "paint");
             return;
         }
-        if (modelMode || lightMode) {
-            if (ImGui::MenuItem(t.resetLayout)) (modelMode ? modelLayoutReset : lightLayoutReset) = true;
+        if (modelMode || lightMode || ctmMode || citMode) {
+            if (ImGui::MenuItem(t.resetLayout)) (modelMode ? modelLayoutReset : lightMode ? lightLayoutReset : ctmMode ? ctmLayoutReset : citLayoutReset) = true;
             return;
         }
         auto  column = [&](char const* label, std::initializer_list<int> ps) {
@@ -6007,10 +6046,11 @@ struct StudioApp::Impl {
 
     // ---- dialogs ----
 
-    bool beginDialog(char const* id, bool& open, float width) {
+    bool beginDialog(char const* id, bool& open, float width, bool keepCentered = false) {
         if (open && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
         ImGui::SetNextWindowSize({ore::s(width), 0});
-        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+        // keepCentered: a dialog that changes height (the update one) stays in the middle instead of growing off the bottom
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), keepCentered ? ImGuiCond_Always : ImGuiCond_Appearing, {0.5f, 0.5f});
         if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) return false;
         if (!open) {
             ImGui::CloseCurrentPopup();
@@ -6080,7 +6120,7 @@ struct StudioApp::Impl {
 
     void updateDialog() {
         auto& t = T();
-        if (!beginDialog("##update", updOpen, 560)) return;
+        if (!beginDialog("##update", updOpen, 560, true)) return;
         int const phase = upd->phase;
         ore::text(t.updTitle, ore::color::Text, fonts::title());
         ImGui::Spacing();
@@ -6098,7 +6138,9 @@ struct StudioApp::Impl {
             ImGui::Spacing();
             ore::text(t.updNotes, ore::color::TextDim);
             fonts::note(updAvail->notes);
-            ImGui::BeginChild("##updNotes", {0, ore::s(220)}, ImGuiChildFlags_Borders);
+            // the notes give way first when the window is short, so the buttons stay on screen
+            float const notesH = std::clamp(ImGui::GetMainViewport()->WorkSize.y - ore::s(400), ore::s(60), ore::s(220));
+            ImGui::BeginChild("##updNotes", {0, notesH}, ImGuiChildFlags_Borders);
             ImGui::PushTextWrapPos(0);
             ImGui::TextUnformatted(updAvail->notes.empty() ? "-" : updAvail->notes.c_str());
             ImGui::PopTextWrapPos();
@@ -6617,6 +6659,8 @@ void StudioApp::select(std::string const& block, int index) {
     m->viewDirty = true;
 }
 
+void StudioApp::reloadNames() { m->loadNames(); }
+
 void StudioApp::showTab(std::string const& tab) {
     if (tab == "textures") m->show(Impl::Textures);
     else if (tab == "models") m->show(Impl::Models);
@@ -6625,6 +6669,8 @@ void StudioApp::showTab(std::string const& tab) {
     else if (tab == "hide-left") m->settings.panels[0] = m->settings.panels[1] = m->settings.panels[2] = false;
     else if (tab == "game") m->gameView = true, m->viewDirty = true;
     else if (tab == "light") m->setMode(3);
+    else if (tab == "ctm") m->setMode(5);
+    else if (tab == "cit") m->setMode(6);
     else if (tab == "paint") m->setMode(2);
     else if (tab == "model") m->setMode(1);
     else m->show(Impl::Blocks);
@@ -6654,6 +6700,85 @@ void StudioApp::openDialog(std::string const& name) {
     else if (name == "update") m->startUpdateCheck(true);
     else if (name == "manual" || name.starts_with("manual:")) openManual(name.size() > 7 ? name.c_str() + 7 : nullptr);
     else if (name == "addblock") m->startAddBlock();
+    else if (name.starts_with("ctm:")) { // ctm:rule=<part of its path>,shape=<n>,wizard=<block>|<method>|<border>
+        if (!m->ctmLoaded) m->loadCtmRules();
+        std::string rest = name.substr(4);
+        while (!rest.empty()) {
+            auto const        comma = rest.find(',');
+            std::string const kv    = rest.substr(0, comma);
+            rest                    = comma == std::string::npos ? std::string{} : rest.substr(comma + 1);
+            auto const        eq    = kv.find('=');
+            if (eq == std::string::npos) continue;
+            std::string const k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            if (k == "rule") {
+                for (size_t i = 0; i < m->ctmRules.size(); ++i)
+                    if (m->ctmRules[i].path.find(v) != std::string::npos) {
+                        m->ctmSel = int(i), m->ctmDirty = true;
+                        break;
+                    }
+            } else if (k == "shape") m->ctmShape = std::stoi(v), m->ctmDirty = true, m->ctmFrame = true;
+            else if (k == "wizard") {
+                m->startCtmWizard();
+                auto const b1 = v.find('|'), b2 = v.find('|', b1 + 1);
+                m->ctmWizBlock   = v.substr(0, b1);
+                m->ctmWizTexture = m->blockTexture(m->ctmWizBlock);
+                std::snprintf(m->ctmWizFolder, sizeof(m->ctmWizFolder), "%s", m->ctmWizBlock.c_str());
+                if (b1 != std::string::npos) m->ctmWizMethod = std::stoi(v.substr(b1 + 1, b2 - b1 - 1));
+                if (b2 != std::string::npos) m->ctmWizBorder = std::stoi(v.substr(b2 + 1));
+            }
+        }
+    }
+    else if (name.starts_with("cit:")) { // cit:rule=<part of its path>,item=<id>,name=<text>,damage=<n>,count=<n>,enchant=<id>:<lvl>,wizard=<item>|<kind>|<arg>
+        if (!m->citLoaded) m->loadCitRules();
+        std::string rest = name.substr(4);
+        bool        stackSet = false;
+        while (!rest.empty()) {
+            auto const        comma = rest.find(',');
+            std::string const kv    = rest.substr(0, comma);
+            rest                    = comma == std::string::npos ? std::string{} : rest.substr(comma + 1);
+            auto const        eq    = kv.find('=');
+            if (eq == std::string::npos) continue;
+            std::string const k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            if (k == "rule") {
+                for (size_t i = 0; i < m->citRules.size(); ++i)
+                    if (m->citRules[i].path.find(v) != std::string::npos) {
+                        m->citSel = int(i);
+                        break;
+                    }
+            } else if (k == "item" || k == "name" || k == "damage" || k == "count" || k == "enchant") {
+                if (!stackSet) {
+                    if (auto const* f = m->citRule(); f && f->rule) m->citStack = m->stackFor(*f->rule), m->citStackFor = f->path;
+                    stackSet = true;
+                }
+                auto& st = m->citStack;
+                if (k == "item") st.id = v;
+                else if (k == "name") st.named = true, st.name = v;
+                else if (k == "damage") st.damage = std::stoi(v);
+                else if (k == "count") st.count = std::stoi(v);
+                else if (auto c = v.find(':'); c != std::string::npos) st.enchants[v.substr(0, c)] = std::stoi(v.substr(c + 1));
+            } else if (k == "make3d") { // the chosen rule's icon made into a 3D model
+                if (auto const* f = m->citRule(); f && f->rule) m->citForm = citkit::formOf(f->text), m->citFormFor = f->path, m->makeCitModel(*f);
+            } else if (k == "wizard") {
+                m->startCitWizard();
+                auto const b1 = v.find('|'), b2 = v.find('|', b1 + 1);
+                m->citWizItem = v.substr(0, b1);
+                if (m->citWizItem.starts_with("3d:")) m->citWizItem.erase(0, 3), m->citWiz3D = true, m->citWizDepth = 2.f; // test: 3D models
+                std::snprintf(m->citWizFolder, sizeof(m->citWizFolder), "%s", m->citWizItem.c_str());
+                if (b1 != std::string::npos) m->citWizKind = std::stoi(v.substr(b1 + 1, b2 - b1 - 1));
+                if (b2 != std::string::npos) {
+                    std::string const arg = v.substr(b2 + 1);
+                    if (m->citWizKind == 0) std::snprintf(m->citWizName, sizeof(m->citWizName), "%s", arg.c_str());
+                    else if (m->citWizKind == 1) m->citWizStages = std::stoi(arg);
+                    else if (m->citWizKind == 2)
+                        for (size_t a = 0; a < arg.size();) {
+                            auto const plus = arg.find('+', a);
+                            m->citWizEnchants.insert(arg.substr(a, plus - a));
+                            a = plus == std::string::npos ? arg.size() : plus + 1;
+                        }
+                }
+            }
+        }
+    }
     else if (name == "newpack") m->startNewPack();
     else if (name.starts_with("paint:")) m->openPainter(name.substr(6));
     else if (name.starts_with("canvas:")) m->openPainter(name.substr(7));
@@ -6752,7 +6877,9 @@ void StudioApp::frame(float width, float height) {
         ImGuiID const pdock = ImGui::GetID("##dockPaint3"); // 3: colours and layers under the canvas
         ImGuiID const mdock = ImGui::GetID("##dockModel2");
         ImGuiID const ldock = ImGui::GetID("##dockLight");
-        float const   strip = m->paintMode || m->modelMode || m->lightMode ? 0.f : m->drawerStrip(bodyH);
+        ImGuiID const cdock = ImGui::GetID("##dockCtm");
+        ImGuiID const idock = ImGui::GetID("##dockCit");
+        float const   strip = m->paintMode || m->modelMode || m->lightMode || m->ctmMode || m->citMode ? 0.f : m->drawerStrip(bodyH);
         float const   rstrip = m->paintMode ? m->pmStripWidth() : 0.f; // the paint layout's right drawer
         ImVec2 const  size{ImGui::GetContentRegionAvail().x - rstrip, bodyH};
         (void)strip;
@@ -6772,10 +6899,18 @@ void StudioApp::frame(float width, float height) {
             m->buildLightLayout(ldock, size);
             m->lightLayoutReset = false;
         }
+        if (m->ctmMode && (m->ctmLayoutReset || !ImGui::DockBuilderGetNode(cdock))) {
+            m->buildCtmLayout(cdock, size);
+            m->ctmLayoutReset = false;
+        }
+        if (m->citMode && (m->citLayoutReset || !ImGui::DockBuilderGetNode(idock))) {
+            m->buildCitLayout(idock, size);
+            m->citLayoutReset = false;
+        }
         ImVec2 const  at     = ImGui::GetCursorPos();
-        ImGuiID const active = m->paintMode ? pdock : m->modelMode ? mdock : m->lightMode ? ldock : dock;
+        ImGuiID const active = m->paintMode ? pdock : m->modelMode ? mdock : m->lightMode ? ldock : m->ctmMode ? cdock : m->citMode ? idock : dock;
         // The other layouts stay as they were arranged (their windows are not shown meanwhile).
-        for (ImGuiID d : {dock, pdock, mdock, ldock})
+        for (ImGuiID d : {dock, pdock, mdock, ldock, cdock, idock})
             if (d != active && ImGui::DockBuilderGetNode(d)) ImGui::SetCursorPos(at), ImGui::DockSpace(d, size, ImGuiDockNodeFlags_KeepAliveOnly);
         ImGui::SetCursorPos(at);
         ImGui::DockSpace(active, size, ImGuiDockNodeFlags_None);

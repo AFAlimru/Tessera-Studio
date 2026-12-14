@@ -85,6 +85,8 @@ std::string normalName(std::string const& name) {
 std::string assetPath(std::string const& name, char const* kind, char const* ext) {
     std::string ns = "minecraft", path = normalName(name);
     if (auto c = path.find(':'); c != std::string::npos) ns = path.substr(0, c), path = path.substr(c + 1);
+    // Connected-texture tiles live beside their rule, not among the textures: "optifine/ctm/glass/0".
+    if (ns == "minecraft" && std::string_view(kind) == "textures" && path.starts_with("optifine/")) return "assets/minecraft/" + path + ext;
     return "assets/" + ns + "/" + kind + "/" + path + ext;
 }
 

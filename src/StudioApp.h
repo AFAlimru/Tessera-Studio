@@ -35,6 +35,7 @@ public:
     // Test aids (command line).
     void select(std::string const& block, int index);
     void showTab(std::string const& tab);     // "blocks" | "textures" | "check"
+    void reloadNames();                       // block names again, after the language changed outside the settings page
     void openDialog(std::string const& name); // "settings" | "addblock" | "newpack"
     void pickAt(float fx, float fy);          // a point of the preview, 0..1
     bool addBlockForTest(std::string const& javaBlock, std::string const& texture);

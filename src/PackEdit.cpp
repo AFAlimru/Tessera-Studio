@@ -23,6 +23,7 @@ std::string resourceName(std::string const& stem) {
 }
 
 fs::path texturePath(fs::path const& packFolder, std::string const& javaName) {
+    if (javaName.starts_with("optifine/")) return packFolder / "assets" / "minecraft" / pathOf(javaName + ".png"); // a connected-texture tile
     return packFolder / "assets" / "minecraft" / "textures" / pathOf(javaName + ".png");
 }
 

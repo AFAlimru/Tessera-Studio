@@ -850,7 +850,8 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
     if (hovered && io.MouseWheel != 0) {
         mAutoFit        = false;
         float const old = mZoom;
-        mZoom           = std::clamp(io.MouseWheel > 0 ? mZoom * 1.25f : mZoom / 1.25f, 1.f, 96.f);
+        // Whole steps only, so every pixel of the picture is the same number of screen pixels.
+        mZoom = std::clamp(io.MouseWheel > 0 ? std::max(old + 1, std::round(old * 1.25f)) : std::min(old - 1, std::round(old / 1.25f)), 1.f, 96.f);
         // Keep the pixel under the mouse in place.
         ImVec2 const c{origin.x + size.x / 2 + mPan.x, origin.y + size.y / 2 + mPan.y};
         mPan.x += (io.MousePos.x - c.x) * (1 - mZoom / old);
@@ -866,7 +867,7 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
     }
 
     // Checks behind, so see-through pixels show.
-    float const cs = std::max(4.f, mZoom * 0.5f);
+    float const cs = mZoom >= 4 ? mZoom : 4.f; // one check per pixel, so the checks show the pixels
     for (float y = p0.y; y < p1.y; y += cs)
         for (float x = p0.x; x < p1.x; x += cs)
             if ((int((x - p0.x) / cs) + int((y - p0.y) / cs)) % 2)

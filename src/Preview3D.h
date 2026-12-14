@@ -87,6 +87,15 @@ public:
     void zoom(float wheel);
     void resetCamera();
     void setView(float yaw, float pitch);
+    // The camera as it is, to put back later (another view that shares this preview).
+    struct Camera {
+        float yaw = -2.4f, pitch = 0.5f, dist = 3.2f;
+        float target[3]{};
+    };
+    Camera camera() const { return {mYaw, mPitch, mDist, {mTarget[0], mTarget[1], mTarget[2]}}; }
+    void   setCamera(Camera const& c);
+    // Looks at a box (block space), far enough to see all of it.
+    void frame(std::array<float, 3> min, std::array<float, 3> max);
 
     struct Options {
         std::array<float, 3> background{0.11f, 0.115f, 0.125f};
@@ -96,6 +105,7 @@ public:
         bool                 invertX     = false;
         bool                 invertY     = false;
         bool                 axes        = true;
+        int                  floor       = 0; // >0: a floor this many blocks across instead of the 3x3 one with 1/16 lines
     };
     void setOptions(Options const& o);
 
@@ -121,6 +131,8 @@ private:
     bool                      ensureTarget(int width, int height);
     void                      releaseTarget();
     void                      rebuild();
+    bool                      translucent(java::Image const* image); // has see-through-but-not-clear pixels
+    std::array<float, 3>      eyeNow() const;
 
     ID3D11Device*                                           mDevice{};
     ID3D11DeviceContext*                                    mContext{};
@@ -134,6 +146,7 @@ private:
     ID3D11RasterizerState*                                  mRaster{};
     ID3D11DepthStencilState*                                mDepthState{};
     ID3D11DepthStencilState*                                mNoDepth{};
+    ID3D11DepthStencilState*                                mDepthNoWrite{}; // translucent faces: tested, not written
     ID3D11BlendState*                                       mBlend{};
     ID3D11ShaderResourceView*                               mWhite{};
     ID3D11ShaderResourceView*                               mMissing{};
@@ -156,6 +169,10 @@ private:
     std::map<java::Image const*, int> mFrames;
     bool               mDirty = true;
     std::vector<Batch> mBatches;
+    size_t             mOpaqueBatches = 0; // the rest are translucent, far to near
+    std::map<java::Image const*, bool> mTranslucent;
+    bool               mHasTranslucent = false;
+    std::array<float, 3> mSortEye{};
     UINT                            mAxisFirst = 0, mAxisCount = 0;
     std::vector<java::Image const*> mRefresh;
     float                           mTarget[3]{};

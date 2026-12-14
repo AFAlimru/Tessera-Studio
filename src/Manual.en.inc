@@ -28,6 +28,8 @@ The tabs at the top right switch the working mode. Each mode has its own layout,
 - **Edit**: choose blocks, see them in 3D, change state settings and textures.
 - **Model**: a big 3D view, the parts list and the UV editor.
 - **Paint**: a big canvas, tools, colours and layers.
+- **Connected**: OptiFine connected-texture rules, seen on sample builds.
+- **Item icons**: OptiFine custom item icon rules; set up an item to see which icon the game uses and why each rule matches.
 - **Light**: each picture's metalness, roughness, emission and normals, lit by the sun and light blocks.
 - **In game**: what Tessera bakes for the game.
 
@@ -38,7 +40,7 @@ The tabs at the top right switch the working mode. Each mode has its own layout,
 
 ## The left drawer
 - The blocks, models and textures lists live in a drawer on the left. Click one of its upright tabs to open it, click the open tab again to close it.
-- In Settings it can close by itself when you switch to Model, Paint, Light or In game, when the canvas opens, or once you start working in the view.
+- In Settings it can close by itself when you switch to Model, Paint, Connected, Item icons, Light or In game, when the canvas opens, or once you start working in the view.
 
 ## (?) and the manual
 - Hover a "(?)" on a panel for an explanation; clicking some of them opens the matching chapter of this manual.
@@ -187,6 +189,75 @@ An animation is a column of frames, top to bottom, in one picture, plus a `.mcme
 - **Interpolate**: the game blends smoothly from frame to frame; playing here shows it too.
 - **Onion skin**: shows the previous (red) and next (blue) frames faintly, to line things up.
 - `,` `.` step to the previous / next frame; **Play** shows it moving.
+)md")
+
+M("ctm", "Connected textures", R"md(
+Connected mode makes OptiFine connected textures (CTM): blocks of a kind side by side change to look joined, such as glass running into one pane or bookshelves keeping only an outer frame. The rule files sit under the pack's `assets/minecraft/optifine/ctm/`, and Tessera draws them in the game.
+
+## From scratch: glass that joins up
+While the pack has no connected textures, the middle shows these steps with pictures.
+1. Press **Add connected texture** at the top left and pick Glass in the first column.
+2. Pick **Full** (47 tiles) in the second column. Each method has a small wall beside it showing how it joins.
+3. Leave the third column as it is and press **Create**. Studio cuts 47 tiles from the glass texture, one for each case of what is beside the block, such as "glass only left and right" or "glass all around".
+4. **Tiles to paint** on the right lists where each tile is used and whether it is painted yet. The cut tiles work as they are; to change the look, click one and paint it in Paint mode, and the view follows once it is saved.
+5. Click a face in the view and the list scrolls to the tile that face uses.
+
+
+## Rules
+- The left lists every `.properties` rule file of the pack with its method and blocks. Files that cannot be read show red, files with problems yellow.
+- The search box finds file and block names.
+
+## The view
+- The buttons on top switch the sample build: **Wall** (a gap and ragged edges), **Floor**, **Pillar**, **Cube** (a corner missing, so inner corners show) and **Row**.
+- The sample picks tiles the way Tessera does in the game: it looks at the blocks up, down, left, right and on the four diagonals of the same face; a neighbour covered in front does not count.
+- Overlay rules get a few blocks of another kind in the sample, so the edges show.
+- With "Show tile numbers" on (off by default), every face shows the number of its tile; a compact face is drawn in four and shows one number per quarter. Overlay numbers are orange.
+- Clicking a face outlines the whole face and shows two pictures below:
+  - The 3 × 3 squares on the left say why it got that tile: the white middle is the block, green squares the blocks of the same kind it joins on that face (up, down, left, right and the four corners). A corner only counts when both sides beside it join, so it is left out otherwise. Overlays use orange: another kind of block is there.
+  - On the right is the face as drawn; a compact face shows which tile each quarter uses.
+- Double-click it, or press "Paint this tile", to paint it in Paint mode (for a compact face, the quarter you clicked).
+- Drag to turn, `Shift`-drag or the middle button to move, the wheel to zoom.
+
+## Rule
+- **Settings**: the method, the tiles, the blocks or textures, the faces, what it joins with, the priority, and each method's own fields (the repeat size, the random weights, an overlay's neighbours). Biomes and heights are under "More conditions". "Save" writes the file and keeps the lines it does not know.
+- **File**: the `.properties` text itself.
+- At the top is **Tiles to paint**: one row per tile, saying where it is used ("same block on the left, right side", for example) and its state (missing, cut by Studio and not painted yet, painted), with the count painted in the heading. In the 3 × 3 squares the white middle is this block and green (orange for overlays) the sides that join. Click a row to paint that tile.
+- **Make the missing ones from the block's texture**, **Cut all tiles again…** (the old ones go to the Recycle Bin) and **Delete rule…** (the rule and the tiles in its folder go to the Recycle Bin).
+
+## Add a connected texture
+1. Pick a block.
+2. Pick a method; each says how many tiles it needs: full 47, compact 5, horizontal and vertical 4, horizontal + vertical 7, top 1; random and repeat take as many as you choose. Beside each method is a small wall made from your texture; random, repeat and top start with identical tiles, so the picture gives each tile its own colour.
+3. Pick the texture to cut (the block's own by default) and the **border width**: on a side that joins, a border this wide is taken away and filled from inside the texture; where both sides join but the diagonal does not, the inner corner stays. An overlay is the other way round: only the border on its side, the rest see-through.
+4. Name the folder and press "Create". The tiles are saved as `0.png`, `1.png`… and the rule file is named after the folder.
+
+> The tiles are a start; touch them up in Paint mode. Textures with a clear border, like glass, work best.
+)md")
+
+M("cit", "Item icons", R"md(
+Item icons mode makes OptiFine custom item icons (CIT): an item gets another icon by its name, wear, count, enchantments or potion, such as a sword named Excalibur, a pickaxe that looks older as it wears, or enchanted books coloured by enchantment. The rule files sit under the pack's `assets/minecraft/optifine/cit/`, and Tessera swaps the icons in the game.
+
+## The rules
+- The list on the left is in **the order the game checks them**: higher priority (weight) first, equal ones by file name. The game goes down the list and the first rule that fully matches sets the icon.
+- Each shows its items and conditions; red ones cannot be read, yellow ones have problems. Search by file name, item or condition.
+
+## Test
+- At the top, set up an item: the item, a name (given on an anvil), wear, count, enchantments, and a potion for potion items. **Fill in from the rule** sets it up to meet the chosen rule.
+- Below, two slots side by side: **Vanilla** is the icon with no rule, **In game** the icon Tessera shows, with the rule file it comes from; with no rule fully matching, the vanilla icon stays. A rule with a 3D model also shows the model beside them, to turn and look at.
+- **Wear bar** (when a rule of the item looks at wear): left is new, right nearly broken; each stretch's colour and icon show which rule it gets, grey is the vanilla icon. Drag it to change the wear.
+- **Rules for this item** lists every rule that names the item, in checking order. Each condition is a tag: a green tick is met, a red cross is not. The rule the game uses is marked; rules after it that also match are marked yellow because they are never reached. Raise a rule's priority to put it first.
+
+## The rule's settings
+- At the top is the rule's icon; **Paint icon** opens it in Paint mode, starting from the vanilla icon when the picture does not exist yet. The icon is a **Picture** or a **3D model**: a 3D model is solid in the hand, and its slot icon is drawn from the model the way the game draws it. For a 3D model, pick one of the pack's models, type its name, or press **Make 3D from the icon** to turn the current icon into a model one pixel deep, then **Edit in Model mode** to shape it further.
+- **Settings** tab: items, icon picture, name (any / exact / pattern / regex; the last two can ignore case), wear, count, enchantments and levels, potions, priority. Grey "e.g. …" text in a field is only an example, not a value. Save writes the file back and keeps lines it does not know.
+- Wear can be points or a share: `0-50` is 0 to 50 points worn, `50%-100%` half worn or more, `100-` 100 points and up. 0 is new.
+- **Raw** tab: edit the `.properties` text.
+- **Delete rule…**: the rule file and its icon go to the Recycle Bin; an icon other rules use stays.
+
+## Add an item icon
+1. Pick the item.
+2. Pick when the icon changes; each kind has a picture: **By name**, **By wear** (2 to 6 stages, items that wear only), **By enchantment** (tick enchantments, one rule each), **Always**.
+3. Fill in the details (the name and how it matches, the stages or the enchantments) and the folder; the rules to be made are listed with their conditions, with a warning when files of the same name would be overwritten.
+4. Press Create. Each rule's icon starts as a copy of the vanilla icon; press Paint icon on the right to change it. With **3D model** chosen under "The icon is", the vanilla icon is made into a 3D model of the chosen thickness instead; shape it afterwards with Edit in Model mode.
 )md")
 
 M("light", "Light", R"md(

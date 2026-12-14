@@ -14,7 +14,7 @@ void BlockNames::load(std::filesystem::path const& vanillaPack, Lang lang) {
     std::string   line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
-        if (!line.starts_with("tile.") && !line.starts_with("item.")) continue;
+        if (!line.starts_with("tile.") && !line.starts_with("item.") && !line.starts_with("enchantment.")) continue;
         auto const eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string v = line.substr(eq + 1);
@@ -22,6 +22,24 @@ void BlockNames::load(std::filesystem::path const& vanillaPack, Lang lang) {
         while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
         mLang.emplace(line.substr(0, eq), v);
     }
+}
+
+std::vector<std::string> BlockNames::items() const {
+    std::vector<std::string> out;
+    for (auto const& [k, v] : mLang) {
+        if (!k.starts_with("item.") || !k.ends_with(".name")) continue;
+        std::string const id = k.substr(5, k.size() - 10);
+        if (id.empty() || id.find('.') != std::string::npos) continue;
+        bool plain = true;
+        for (char c : id) plain &= (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (plain) out.push_back(id);
+    }
+    return out;
+}
+
+std::string BlockNames::text(std::string const& key) const {
+    auto it = mLang.find(key);
+    return it == mLang.end() ? std::string{} : it->second;
 }
 
 std::string BlockNames::name(std::string const& javaBlock) const {

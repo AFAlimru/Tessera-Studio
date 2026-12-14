@@ -181,8 +181,9 @@ bool Preview3D::init(ID3D11Device* device, ID3D11DeviceContext* context) {
     dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     dd.DepthFunc      = D3D11_COMPARISON_LESS_EQUAL;
     device->CreateDepthStencilState(&dd, &mDepthState);
-    dd.DepthEnable    = FALSE;
     dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    device->CreateDepthStencilState(&dd, &mDepthNoWrite);
+    dd.DepthEnable    = FALSE;
     device->CreateDepthStencilState(&dd, &mNoDepth);
 
     D3D11_BLEND_DESC bd{};
@@ -218,13 +219,14 @@ void Preview3D::shutdown() {
     clearTextures();
     releaseTarget();
     release(mVs), release(mPs), release(mLayout), release(mConstants), release(mVertices);
-    release(mSampler), release(mRaster), release(mDepthState), release(mNoDepth), release(mBlend), release(mWhite), release(mMissing);
+    release(mSampler), release(mRaster), release(mDepthState), release(mNoDepth), release(mDepthNoWrite), release(mBlend), release(mWhite), release(mMissing);
     release(mFlatNormal), release(mPlainSpecular);
 }
 
 void Preview3D::clearTextures() {
     for (auto& [img, srv] : mTextures) release(srv);
     mTextures.clear();
+    mTranslucent.clear();
     mQuads.clear();
     mBatches.clear();
     mHighlight = -1;
@@ -290,7 +292,7 @@ void Preview3D::setHighlight(int quad) {
 }
 
 void Preview3D::setOptions(Options const& o) {
-    bool const lines = o.grid != mOptions.grid || o.outline != mOptions.outline || o.axes != mOptions.axes;
+    bool const lines = o.grid != mOptions.grid || o.outline != mOptions.outline || o.axes != mOptions.axes || o.floor != mOptions.floor;
     mOptions         = o;
     if (lines) mDirty = true;
 }
@@ -313,11 +315,26 @@ void Preview3D::flush() {
             release(it->second);
             mTextures.erase(it);
         }
+    for (auto const* img : mRefresh) mTranslucent.erase(img);
     mRefresh.clear();
     mDirty = true; // the batches hold the old views
 }
 
-void Preview3D::zoom(float wheel) { mDist = std::clamp(mDist * std::pow(0.88f, wheel), 1.2f, 12.f); }
+void Preview3D::zoom(float wheel) { mDist = std::clamp(mDist * std::pow(0.88f, wheel), 1.2f, 24.f); }
+
+void Preview3D::setCamera(Camera const& c) {
+    mYaw = c.yaw, mPitch = c.pitch, mDist = c.dist;
+    for (int i = 0; i < 3; ++i) mTarget[i] = c.target[i];
+}
+
+void Preview3D::frame(std::array<float, 3> min, std::array<float, 3> max) {
+    // Block space to view space as the quads are placed: x mirrored, the block's middle at the origin.
+    mTarget[0] = 0.5f - (min[0] + max[0]) / 2;
+    mTarget[1] = (min[1] + max[1]) / 2 - 0.5f;
+    mTarget[2] = (min[2] + max[2]) / 2 - 0.5f;
+    float const dx = max[0] - min[0], dy = max[1] - min[1], dz = max[2] - min[2];
+    mDist          = std::clamp(std::sqrt(dx * dx + dy * dy + dz * dz) * 1.5f + 1.f, 1.2f, 24.f); // the whole box, from any side
+}
 void Preview3D::resetCamera() {
     mYaw = -2.4f, mPitch = 0.5f, mDist = 3.2f;
     mTarget[0] = mTarget[1] = mTarget[2] = 0;
@@ -348,15 +365,53 @@ bool Preview3D::ensureTarget(int width, int height) {
     return mRtv && mColorSrv && mDsv;
 }
 
+bool Preview3D::translucent(java::Image const* image) {
+    if (!image || image->empty()) return false;
+    auto [it, fresh] = mTranslucent.try_emplace(image, false);
+    if (fresh)
+        for (uint32_t const p : image->pixels)
+            if (uint32_t const a = p >> 24; a > 25 && a < 250) { // clearer ones are cut away by the shader
+                it->second = true;
+                break;
+            }
+    return it->second;
+}
+
+std::array<float, 3> Preview3D::eyeNow() const {
+    float const cy = std::cos(mYaw), sy = std::sin(mYaw), cp = std::cos(mPitch), sp = std::sin(mPitch);
+    return {mTarget[0] + mDist * cp * sy, mTarget[1] + mDist * sp, mTarget[2] - mDist * cp * cy};
+}
+
 void Preview3D::rebuild() {
     static constexpr float kShade[6] = {0.5f, 1.0f, 0.8f, 0.8f, 0.6f, 0.6f};
     std::vector<Vertex>    verts;
     mBatches.clear();
-    // Group by texture so each picture is one draw.
-    std::vector<size_t> order(mQuads.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    // Solid faces grouped by texture so each picture is one draw; see-through ones after them,
+    // far to near from where the camera is now, so the ones behind show through the ones in front.
+    std::vector<size_t> order, clear;
+    for (size_t i = 0; i < mQuads.size(); ++i) (translucent(mQuads[i].tex) ? clear : order).push_back(i);
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return mQuads[a].tex < mQuads[b].tex; });
-    for (size_t qi : order) {
+    mSortEye        = eyeNow();
+    mHasTranslucent = !clear.empty();
+    auto distance   = [&](size_t qi) {
+        float c[3]{};
+        for (int k = 0; k < 4; ++k) {
+            auto const p = place(mQuads[qi], k);
+            for (int i = 0; i < 3; ++i) c[i] += p[size_t(i)] / 4;
+        }
+        float d = 0;
+        for (int i = 0; i < 3; ++i) d += (c[i] - mSortEye[size_t(i)]) * (c[i] - mSortEye[size_t(i)]);
+        return d;
+    };
+    std::vector<std::pair<float, size_t>> byDistance;
+    for (size_t qi : clear) byDistance.push_back({distance(qi), qi});
+    std::stable_sort(byDistance.begin(), byDistance.end(), [](auto const& a, auto const& b) { return a.first > b.first; });
+    size_t const solid = order.size();
+    for (auto const& [d, qi] : byDistance) order.push_back(qi);
+    mOpaqueBatches = 0;
+    for (size_t at = 0; at < order.size(); ++at) {
+        size_t const qi = order[at];
+        if (at == solid) mOpaqueBatches = mBatches.size(), mBatches.push_back({}), mBatches.back().first = UINT(verts.size());
         Quad const&               q   = mQuads[qi];
         ID3D11ShaderResourceView* srv = srvFor(q.tex);
         ID3D11ShaderResourceView *srvN = mFlatNormal, *srvS = mPlainSpecular;
@@ -397,6 +452,7 @@ void Preview3D::rebuild() {
         }
         mBatches.back().count += 6;
     }
+    if (solid == order.size()) mOpaqueBatches = mBatches.size();
     auto line = [&](std::array<float, 3> a, std::array<float, 3> b, float red, float green, float blue, float alpha) {
         for (auto const& e : {a, b}) {
             Vertex v{};
@@ -408,7 +464,14 @@ void Preview3D::rebuild() {
     };
     // The ground grid: a 3x3 block floor under the block, one line per 1/16 on the middle block.
     mGridFirst = UINT(verts.size());
-    if (mOptions.grid) {
+    if (mOptions.grid && mOptions.floor > 0) { // a plain floor of whole blocks
+        int const n = mOptions.floor, lo = -(n / 2), hi = lo + n;
+        for (int i = lo; i <= hi; ++i) {
+            float const t = float(i) - 0.5f, a = float(lo) - 0.5f, b = float(hi) - 0.5f;
+            line({t, -0.501f, a}, {t, -0.501f, b}, 1, 1, 1, 0.4f);
+            line({a, -0.501f, t}, {b, -0.501f, t}, 1, 1, 1, 0.4f);
+        }
+    } else if (mOptions.grid) {
         for (int i = -1; i <= 2; ++i) {
             float const t = float(i) - 0.5f;
             line({t, -0.501f, -1.5f}, {t, -0.501f, 1.5f}, 1, 1, 1, 0.55f);
@@ -480,6 +543,10 @@ void Preview3D::rebuild() {
 ImTextureID Preview3D::render(int width, int height) {
     width = std::max(width, 8), height = std::max(height, 8);
     if (!ensureTarget(width, height)) return ImTextureID(0);
+    if (mHasTranslucent) { // the camera moved: the see-through faces are put in order again
+        auto const e = eyeNow();
+        if (std::abs(e[0] - mSortEye[0]) + std::abs(e[1] - mSortEye[1]) + std::abs(e[2] - mSortEye[2]) > 1e-4f) mDirty = true;
+    }
     if (mDirty) rebuild();
 
     // Camera: orbit around the block's centre (left-handed, y up).
@@ -552,11 +619,15 @@ ImTextureID Preview3D::render(int width, int height) {
         if (mOutlineCount) mContext->Draw(mOutlineCount, mOutlineFirst);
         if (mAxisCount) mContext->Draw(mAxisCount, mAxisFirst);
         mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        for (auto const& b : mBatches) {
+        for (size_t i = 0; i < mBatches.size(); ++i) {
+            auto const& b = mBatches[i];
+            if (i == mOpaqueBatches) mContext->OMSetDepthStencilState(mDepthNoWrite, 0);
+            if (!b.count) continue;
             ID3D11ShaderResourceView* views[3] = {b.srv, b.srvN, b.srvS};
             mContext->PSSetShaderResources(0, 3, views);
             mContext->Draw(b.count, b.first);
         }
+        mContext->OMSetDepthStencilState(mDepthState, 0);
         if (mLightCount) {
             mContext->OMSetDepthStencilState(mNoDepth, 0);
             mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);

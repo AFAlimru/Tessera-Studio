@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace tessera::studio {
 
@@ -15,6 +16,8 @@ public:
     void        load(std::filesystem::path const& vanillaPack, Lang lang);
     std::string name(std::string const& javaBlock) const; // the id in words when the game has no name
     bool        loaded() const { return !mLang.empty(); }
+    std::vector<std::string> items() const; // the game's item ids that have a name (item.<id>.name)
+    std::string text(std::string const& key) const; // a line of the language file ("enchantment.damage.all"), "" if none
 
 private:
     std::map<std::string, std::string> mLang;
