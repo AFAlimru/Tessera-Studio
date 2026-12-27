@@ -13,6 +13,8 @@
     ctmkit::Sample               ctmSample;
     ctmkit::Form                 ctmForm;
     std::string                  ctmFormFor, ctmRaw, ctmRawSaved;
+    std::string                  ctmFormText; // the file's text the form was filled from
+    bool                         ctmFileMoved = false; // the file changed since the kept changes were made
     char                         ctmSearch[96] = {};
     bool                         ctmDeleteAsk = false, ctmRemakeAsk = false;
     // the wizard
@@ -212,7 +214,36 @@
         return {};
     }
 
+    // A rule's changes that are not in its file yet, kept while another rule is looked at or the pack is read again.
+    struct RuleDraft {
+        std::string text; // the whole file as it would be saved
+        std::string from; // the file's text it was made from
+    };
+    std::map<std::string, RuleDraft> ctmDrafts, citDrafts;
+    void keepCtmDraft() {
+        if (ctmFormFor.empty()) return;
+        for (auto const& f : ctmRules)
+            if (f.path == ctmFormFor) {
+                if (std::string text = ctmChanged(f); !text.empty()) ctmDrafts[f.path] = {std::move(text), ctmFormText};
+                else ctmDrafts.erase(f.path);
+            }
+        ctmFormFor.clear();
+    }
+    // Every rule's changes, as the files would be written.
+    std::vector<std::pair<std::string, std::string>> ruleChanges() const {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (bool ctm : {true, false}) {
+            for (auto const& [path, d] : ctm ? ctmDrafts : citDrafts)
+                if (path != (ctm ? ctmFormFor : citFormFor)) out.emplace_back(path, d.text);
+            if (std::string text = ctm ? ctmUnsaved() : citUnsaved(); !text.empty()) out.emplace_back(ctm ? ctmFormFor : citFormFor, std::move(text));
+        }
+        return out;
+    }
+    bool ctmHasChanges(std::string const& path) const { return path == ctmFormFor ? !ctmUnsaved().empty() : ctmDrafts.contains(path); }
+    bool citHasChanges(std::string const& path) const { return path == citFormFor ? !citUnsaved().empty() : citDrafts.contains(path); }
+
     void loadCtmRules() {
+        keepCtmDraft();
         ctmLoaded = true;
         ctmSides.clear();
         ctmTileStateFor.clear();
@@ -318,7 +349,7 @@
             }
             float const x = at.x + th + ore::s(12);
             fonts::note(name);
-            dl->AddText({x, at.y + ore::s(3)}, ore::color::Text, name.c_str());
+            dl->AddText({x, at.y + ore::s(3)}, ore::color::Text, (name + (ctmHasChanges(f.path) ? " *" : "")).c_str());
             std::string sub = f.rule ? std::string(methodLabel(f.rule->method)) + (what.empty() ? "" : " · " + what) : std::string(t.ctmBroken);
             fonts::note(sub);
             ImU32 const subColor = !f.rule ? ore::color::Red : !f.rule->warnings.empty() ? ore::color::Yellow : ore::color::TextDim;
@@ -788,13 +819,27 @@
             return;
         }
         if (ctmFormFor != f->path) {
+            keepCtmDraft();
             ctmFormFor = f->path;
-            ctmRaw = ctmRawSaved = f->text;
+            ctmRaw = ctmRawSaved = ctmFormText = f->text;
+            ctmFileMoved = false;
             if (f->rule) ctmForm = ctmkit::formOf(*f->rule, f->text);
+            if (auto it = ctmDrafts.find(f->path); it != ctmDrafts.end()) { // changed before and not saved
+                ctmFileMoved = it->second.from != f->text;
+                ctmRaw       = it->second.text;
+                std::string error;
+                // The form takes them when it can say all of them; else they stay in the text.
+                if (auto const r = ctm::parse(f->path, ctmRaw, error); r && f->rule) {
+                    auto const form = ctmkit::formOf(*r, ctmRaw);
+                    if (ctmkit::writeForm(form, f->text) == ctmRaw) ctmForm = form, ctmRaw = f->text;
+                }
+                ctmDrafts.erase(it);
+            }
         }
         std::string const fileName = f->path.substr(std::string(ctmkit::kDir).size());
         fonts::note(fileName);
-        ore::text(fileName.c_str(), ore::color::Text, fonts::bold());
+        ore::text((fileName + (ctmHasChanges(f->path) ? " *" : "")).c_str(), ore::color::Text, fonts::bold());
+        if (ctmFileMoved) ore::textWrapped(t.ruleFileMoved, ore::color::Yellow);
         if (!f->rule) ore::textWrapped(tr(t.ctmCannotRead, f->error).c_str(), ore::color::Red);
         else
             for (auto const& w : f->rule->warnings) {
@@ -811,6 +856,8 @@
             if (ImGui::BeginTabItem(t.ctmRawTab)) {
                 ImGui::BeginDisabled(ro);
                 if (ore::button("##ctmrawsave", t.save, ore::Variant::Primary, {0, 0}, ctmRaw == ctmRawSaved)) writeCtmFile(f->path, ctmRaw);
+                ImGui::SameLine();
+                if (ore::button("##ctmrawrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, ctmRaw == ctmRawSaved)) ctmRaw = ctmRawSaved;
                 ImGui::EndDisabled();
                 ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_AllowTabInput;
                 if (ro) flags |= ImGuiInputTextFlags_ReadOnly;
@@ -873,18 +920,36 @@
         std::string const text    = ctmkit::writeForm(ctmForm, f.text);
         bool const        changed = text != f.text;
         ImGui::Spacing();
-        if (ore::button("##ctmsave", t.save, ore::Variant::Primary, {0, 0}, !changed)) writeCtmFile(f.path, text);
+        if (ctmRaw != ctmRawSaved) ore::textWrapped(t.ruleRawChanged, ore::color::Yellow); // one or the other can be saved
+        if (ore::button("##ctmsave", t.save, ore::Variant::Primary, {0, 0}, !changed || ctmRaw != ctmRawSaved)) writeCtmFile(f.path, text);
         ImGui::SameLine();
-        if (ore::button("##ctmrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, !changed)) ctmFormFor.clear();
+        if (ore::button("##ctmrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, !changed)) ctmForm = ctmkit::formOf(r, f.text);
         ImGui::EndDisabled();
+    }
+
+    // The chosen rule's text as changed in its panel and not saved ("": nothing to save).
+    std::string ctmUnsaved() const {
+        for (auto const& f : ctmRules)
+            if (f.path == ctmFormFor) return ctmChanged(f);
+        return {};
+    }
+    std::string ctmChanged(ctmkit::RuleFile const& f) const { // (f: the rule the form is of)
+        if (!editable()) return {};
+        if (ctmRaw != ctmRawSaved) return ctmRaw;
+        if (!f.rule) return {};
+        std::string const text = ctmkit::writeForm(ctmForm, f.text);
+        return text == f.text ? std::string{} : text;
     }
 
     void writeCtmFile(std::string const& path, std::string const& text) {
         if (!editable()) return setMessage(T().needFolderPack, true);
-        if (!writeFile(pack->folder / pathOf(path), text)) return setMessage(T().ctmWriteFailed, true);
+        if (!writeFile(pack->folder / pathOf(path), text)) return setMessage(failText(T().ctmWriteFailed), true);
         setMessage(tr(T().saved, path.substr(std::string(ctmkit::kDir).size())), false);
         ctmSelectAfter = path;
-        ctmFormFor.clear();
+        if (ctmFormFor == path) ctmFormFor.clear();
+        ctmDrafts.erase(path);
+        for (auto& f : ctmRules) // (what is shown until the pack is read again)
+            if (f.path == path) f.text = text, f.rule = ctm::parse(path, text, f.error);
         reload();
     }
 
@@ -928,6 +993,7 @@
                     if (fs::exists(file, ec)) moveToRecycleBin(file);
                 setMessage(tr(t.deleted, f->path.substr(std::string(ctmkit::kDir).size())), false);
                 ctmDeleteAsk = false;
+                ctmFormFor.clear(), ctmDrafts.erase(f->path);
                 reload();
             }
             ImGui::SameLine();
@@ -969,6 +1035,8 @@
     void ctmWizard() {
         auto& t = T();
         if (!beginDialog("##ctmwiz", ctmWizOpen, 1040)) return;
+        // In a low window the lists give way, so that the buttons under them are there without scrolling.
+        float const less = std::clamp(ore::s(780) - ImGui::GetIO().DisplaySize.y, 0.f, ore::s(200));
         ore::text(t.ctmWizTitle, ore::color::Text, fonts::title());
         ImGui::Spacing();
         float const col = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 2) / 3;
@@ -977,7 +1045,7 @@
         ore::text(t.ctmWizBlock, ore::color::TextDim);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ore::searchField("##wizsearch", ctmWizSearch, sizeof(ctmWizSearch), t.searchBlocks, col);
-        ImGui::BeginChild("##wizblocks", {col, ore::s(380)}, ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##wizblocks", {col, ore::s(380) - less}, ImGuiChildFlags_Borders);
         std::string const               needle = ctmWizSearch;
         std::vector<std::string const*> shown;
         for (auto const& b : javaBlocks())
@@ -1007,7 +1075,7 @@
         // 2. The method.
         ImGui::BeginGroup();
         ore::text(t.ctmWizMethod, ore::color::TextDim);
-        ImGui::BeginChild("##wizmethods", {col, ore::s(410)}, ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##wizmethods", {col, ore::s(410) - less}, ImGuiChildFlags_Borders);
         // A little wall per method, cut from the chosen texture.
         std::string const picsKey = std::format("{}|{}|{}|{}|{}|{}", ctmWizTexture, ctmWizBlock, ctmWizBorder, ctmWizCount, ctmWizW, ctmWizH);
         if (picsKey != ctmWizPicsFor) {
@@ -1106,7 +1174,7 @@
         }
         ore::text(tr(t.ctmAllTiles, ctmWizN()).c_str(), ore::color::TextDim);
         if (ctmkit::tileMask(m, 0) >= 0) ore::textWrapped(m == ctm::Method::Overlay ? t.ctmTileMasksOther : t.ctmTileMasksSame, ore::color::TextDim);
-        ImGui::BeginChild("##wiztiles", {col, ore::s(200)}, ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##wiztiles", {col, ore::s(200) - std::min(less, ore::s(110))}, ImGuiChildFlags_Borders);
         float const th  = ore::s(42);
         int const   per = std::max(1, int((ImGui::GetContentRegionAvail().x + ImGui::GetStyle().ItemSpacing.x) / (th + ImGui::GetStyle().ItemSpacing.x)));
         for (size_t i = 0; i < ctmWizTiles.size(); ++i) {

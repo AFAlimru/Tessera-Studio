@@ -59,6 +59,7 @@ std::vector<Placement> turned(std::vector<Placement> ps, std::string const& prop
     auto const tgt  = dirVec(prop, to);
     if (!cur || !tgt) return {};
     for (auto& p : ps) {
+        if (p.written.is_object() && valueOr(p.written, "z", 0) % 360 != 0) return {}; // a turn about z too (Java 1.21.11): not worked out here
         auto m = nativeDir(p, *cur, axis);
         if (!m) return {};
         auto r = rotationFor(*m, *tgt, axis);
@@ -180,15 +181,25 @@ bool startBlock(fs::path const& packFolder, Sources const& sources, TextureStore
                 for (std::string m : models)
                     for (int guard = 0; guard < 8 && !m.empty(); ++guard) {
                         if (java::builtinModel(m)) break; // Tessera has it
-                        auto t = sources.jar->read(assetPath(m, "models", ".json"));
-                        if (!t) break;
-                        writeFile(packFolder / pathOf(assetPath(m, "models", ".json")), *t);
-                        auto j = Json::parse(*t, nullptr, false);
-                        m      = j.is_object() ? normalName(j.value("parent", std::string{})) : std::string{};
+                        // (a model the pack has already is the author's: it stays)
+                        std::string const path = assetPath(m, "models", ".json");
+                        auto              t    = sources.pack ? sources.pack->read(path) : std::nullopt;
+                        if (!t) {
+                            if (!(t = sources.jar->read(path))) break;
+                            writeFile(packFolder / pathOf(path), *t);
+                        }
+                        auto const j = parseModel(*t);
+                        m            = j.is_object() ? normalName(j.value("parent", std::string{})) : std::string{};
                     }
                 note = "java";
                 return writeFile(packFolder / "assets" / "minecraft" / "blockstates" / pathOf(javaBlock + ".json"), *text);
             }
+    // The pack has the block's models already: only the states are missing.
+    int from = 0;
+    if (auto text = sources.readBlockstate(javaBlock, &from); text && from == 3) {
+        note = "java";
+        return writeFile(packFolder / "assets" / "minecraft" / "blockstates" / pathOf(javaBlock + ".json"), *text);
+    }
     // A cube of the game's own textures, copied into the pack.
     if (!sources.game) return false;
     auto faces = sources.game->cubeFaces(bedrockNameOf(javaBlock), javaBlock);
@@ -203,14 +214,17 @@ bool startBlock(fs::path const& packFolder, Sources const& sources, TextureStore
             if (e.image.empty()) return false;
             std::string leaf = src.substr(src.rfind('/') + 1);
             std::string const name = "block/" + resourceName(leaf);
-            writeFile(texturePath(packFolder, name), java::encodePng(e.image));
+            std::error_code ec; // (pictures and models the pack has already are the author's: they stay)
+            if (!fs::exists(texturePath(packFolder, name), ec)) writeFile(texturePath(packFolder, name), java::encodePng(e.image));
             written[src] = name;
         }
         tex[names[i]] = "minecraft:" + written[src];
     }
     tex["particle"] = tex["north"];
     Json const model = {{"parent", "minecraft:block/cube"}, {"textures", tex}};
-    writeFile(packFolder / "assets" / "minecraft" / "models" / "block" / pathOf(javaBlock + ".json"), model.dump(2));
+    fs::path const modelFile = packFolder / "assets" / "minecraft" / "models" / "block" / pathOf(javaBlock + ".json");
+    std::error_code ec;
+    if (!fs::exists(modelFile, ec)) writeFile(modelFile, model.dump(2));
     // A block that turns gets one entry per direction (the cube's front faces north, as Java models do).
     Blockstate        bs;
     auto const&       states = statesOf(javaBlock);

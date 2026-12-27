@@ -1,5 +1,6 @@
 #include "BlockInfo.h"
 
+#include "ItemIds.h"
 #include "JavaModel.h"
 
 #include <fstream>
@@ -7,33 +8,66 @@
 
 namespace tessera::studio {
 
+namespace {
+
+// "oak_log" -> "Oak Log".
+std::string inWords(std::string const& id) {
+    std::string out;
+    bool        up = true;
+    for (char c : id) {
+        out += c == '_' ? ' ' : up ? char(std::toupper(uint8_t(c))) : c;
+        up = c == '_';
+    }
+    return out;
+}
+
+std::string lowered(std::string s) {
+    for (char& c : s) c = c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
+    return s;
+}
+
+} // namespace
+
 void BlockNames::load(std::filesystem::path const& vanillaPack, Lang lang) {
-    mLang.clear();
+    mLang.clear(), mItems.clear(), mByEnglish.clear();
     char const*   code = lang == Lang::Hant ? "zh_TW.lang" : lang == Lang::Hans ? "zh_CN.lang" : "en_US.lang";
     std::ifstream in(vanillaPack / "texts" / code, std::ios::binary);
     std::string   line;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
-        if (!line.starts_with("tile.") && !line.starts_with("item.") && !line.starts_with("enchantment.")) continue;
+        if (!line.starts_with("tile.") && !line.starts_with("item.") && !line.starts_with("enchantment.") &&
+            !line.starts_with("entity.splash_potion.") && !line.starts_with("entity.lingering_potion."))
+            continue;
         auto const eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string v = line.substr(eq + 1);
         if (auto tab = v.find('\t'); tab != std::string::npos) v.resize(tab);
         while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
-        mLang.emplace(line.substr(0, eq), v);
+        std::string const key = line.substr(0, eq);
+        if (std::string id = itemIdOf(key); !id.empty()) mItems.emplace(std::move(id), v);
+        mLang.emplace(key, v);
+    }
+    if (!mItems.empty()) mItems["splash_potion"] = T().splashPotion; // (the game only names each effect's)
+    if (lang == Lang::En) return;
+    // Some blocks have older keys that say nothing of the id ("tile.yellow_flower.dandelion.name"): these are found
+    // by their English name, which is the id in words.
+    std::ifstream en(vanillaPack / "texts" / "en_US.lang", std::ios::binary);
+    while (std::getline(en, line)) {
+        if (!line.starts_with("tile.") && !line.starts_with("item.")) continue;
+        auto const eq = line.find('=');
+        if (eq == std::string::npos || !std::string_view(line).substr(0, eq).ends_with(".name")) continue;
+        auto const it = mLang.find(line.substr(0, eq));
+        if (it == mLang.end()) continue;
+        std::string v = line.substr(eq + 1);
+        if (auto tab = v.find('\t'); tab != std::string::npos) v.resize(tab);
+        while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+        mByEnglish.emplace(lowered(std::move(v)), it->second);
     }
 }
 
 std::vector<std::string> BlockNames::items() const {
     std::vector<std::string> out;
-    for (auto const& [k, v] : mLang) {
-        if (!k.starts_with("item.") || !k.ends_with(".name")) continue;
-        std::string const id = k.substr(5, k.size() - 10);
-        if (id.empty() || id.find('.') != std::string::npos) continue;
-        bool plain = true;
-        for (char c : id) plain &= (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-        if (plain) out.push_back(id);
-    }
+    for (auto const& [id, v] : mItems) out.push_back(id);
     return out;
 }
 
@@ -47,6 +81,10 @@ std::string BlockNames::name(std::string const& javaBlock) const {
         auto it = mLang.find(k);
         return it == mLang.end() ? nullptr : &it->second;
     };
+    // An item whose line has another name than the item ("item.clownfish.name").
+    if (auto it = mItems.find(javaBlock); it != mItems.end() && (!find("item." + javaBlock + ".name") || itemIdOf("item." + javaBlock + ".name") != javaBlock)) {
+        if (!find("tile." + javaBlock + ".name")) return it->second;
+    }
     static std::map<std::string, std::string> const alias = {{"light_gray", "silver"}, {"dark_oak", "big_oak"}};
     for (std::string const& n : {bedrockNameOf(javaBlock), javaBlock}) {
         for (std::string const& k : {"tile." + n + ".name", "item." + n + ".name"})
@@ -59,19 +97,9 @@ std::string BlockNames::name(std::string const& javaBlock) const {
                 if (auto v = find(k)) return *v;
         }
     }
-    // The id in words: "oak_log" -> "Oak Log".
-    std::string out;
-    bool        up = true;
-    for (char c : javaBlock) {
-        if (c == '_') {
-            out += ' ';
-            up = true;
-        } else {
-            out += up ? char(std::toupper(uint8_t(c))) : c;
-            up = false;
-        }
-    }
-    return out;
+    std::string words = inWords(javaBlock);
+    if (auto it = mByEnglish.find(lowered(words)); it != mByEnglish.end()) return it->second;
+    return words;
 }
 
 Category categoryOf(std::string const& b) {

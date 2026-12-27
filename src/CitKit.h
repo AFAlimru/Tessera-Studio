@@ -54,9 +54,10 @@ cit::Facts factsOf(Stack const& s);
 
 // What a rule asks of a stack, condition by condition.
 struct Check {
-    enum class What { Item, Name, Damage, Count, Enchant, Potion } what;
+    enum class What { Item, Name, Damage, Count, Enchant, Potion, Hand, Other } what;
     bool        ok = false;
     std::string want; // the condition in words ("50%-100%", "Excalibur")
+    bool        known = true; // false: the test stack has nothing to say about it, only the game does
 };
 std::vector<Check> explain(cit::Rule const& r, Stack const& s);
 
@@ -75,8 +76,10 @@ struct Form {
     int         weight = 0;
 };
 Form formOf(std::string const& text);
-// The file with the form's values: lines it knows are rewritten in place (under the key the file
-// used), others are kept.
+// The file with the form's values: only the lines whose value changed are rewritten (in place, under the key the
+// file used), with the escapes .properties files need.
 std::string writeForm(Form const& f, std::string const& oldText);
+// A regular expression whose "\" the .properties format takes away ("regex:\d+" is read as "d+"), or "".
+std::string lostBackslash(std::string const& text);
 
 } // namespace tessera::studio::citkit

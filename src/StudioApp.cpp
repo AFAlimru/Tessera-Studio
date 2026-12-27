@@ -7,17 +7,23 @@
 #include "CtmKit.h"
 #include "JavaModel.h"
 #include "Keys.h"
+#include "ItemIds.h"
 #include "Manual.h"
+#include "Markdown.h"
 #include "Updater.h"
 #include "ModelImport.h"
+#include "PackCheck.h"
+#include "StateWords.h"
 #include "PackEdit.h"
 #include "PackKit.h"
 #include "Painter.h"
 #include "Preview3D.h"
+#include "RuleLook.h"
 #include "Settings.h"
 #include "StateEdit.h"
 #include "StudioText.h"
 #include "VanillaShapes.h"
+#include "WebExport.h"
 
 #include "ui/Fonts.h"
 #include "ui/OreTheme.h"
@@ -56,10 +62,10 @@ std::wstring wide(std::string const& s) {
     return w;
 }
 
-enum class Pick { Folder, Pack, Images, Models, SavePack, Exe };
+enum class Pick { Folder, Pack, Images, Models, SavePack, SaveWeb, Exe };
 
 std::vector<fs::path> pickPaths(HWND owner, Pick what, fs::path const& suggested = {}) {
-    bool const   save = what == Pick::SavePack;
+    bool const   save = what == Pick::SavePack || what == Pick::SaveWeb;
     IFileDialog* dlg  = nullptr;
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 save ? IID_IFileSaveDialog : IID_IFileOpenDialog, reinterpret_cast<void**>(&dlg))))
@@ -84,6 +90,11 @@ std::vector<fs::path> pickPaths(HWND owner, Pick what, fs::path const& suggested
         name = wide(T().filterModels);
         COMDLG_FILTERSPEC spec{name.c_str(), L"*.bbmodel;*.json"};
         dlg->SetFileTypes(1, &spec);
+    } else if (what == Pick::SaveWeb) {
+        name = wide(T().filterWeb);
+        COMDLG_FILTERSPEC spec{name.c_str(), L"*.html"};
+        dlg->SetFileTypes(1, &spec);
+        dlg->SetDefaultExtension(L"html");
     } else if (what == Pick::Exe) {
         COMDLG_FILTERSPEC spec{L"*.exe", L"*.exe"};
         dlg->SetFileTypes(1, &spec);
@@ -147,7 +158,7 @@ size_t folderSignature(fs::path const& dir) {
     auto            mix = [&](size_t v) { h = (h ^ v) * 1099511628211ull; };
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         std::error_code e2;
-        if (!it->is_regular_file(e2)) continue;
+        if (!it->is_regular_file(e2) || isTempFile(it->path())) continue;
         mix(std::hash<std::wstring>{}(it->path().native()));
         mix(size_t(it->file_size(e2)));
         mix(size_t(it->last_write_time(e2).time_since_epoch().count()));
@@ -214,9 +225,22 @@ std::string whenString(Json const& when) {
     return s;
 }
 
-// A tree of "a/b/c" names: folders fold, `row` draws each name.
+// A tree of "a/b/c" names: folders fold, `row` draws each name. Folders holding only one other folder share its
+// line ("assets/minecraft/optifine"), and the levels are close together: names stay readable in a narrow column.
 void pathTree(std::vector<std::string> const& names, std::string const& needle, std::function<void(std::string const&)> const& row) {
-    ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, ore::s(12));
+    ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, ore::s(8));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {ore::s(2), ImGui::GetStyle().FramePadding.y}); // (also the room round the arrow)
+    std::map<std::string, std::pair<std::string, bool>, std::less<>> only; // folder -> the one thing in it; true: more than that
+    for (auto const& n : names) {
+        if (!containsNoCase(n, needle)) continue;
+        for (size_t slash = n.find('/'); slash != std::string::npos;) {
+            size_t const      next  = n.find('/', slash + 1);
+            std::string const child = n.substr(slash + 1, next == std::string::npos ? next : next - slash);
+            auto [it, fresh] = only.try_emplace(n.substr(0, slash + 1), child, false);
+            if (!fresh && it->second.first != child) it->second.second = true;
+            slash = next;
+        }
+    }
     std::vector<std::string> open;        // folders entered, outermost first
     int                      closed = -1; // index in `open` of a folded folder (its contents are skipped)
     auto                     pop    = [&](size_t keep) {
@@ -230,9 +254,19 @@ void pathTree(std::vector<std::string> const& names, std::string const& needle, 
     for (auto const& n : names) {
         if (!containsNoCase(n, needle)) continue;
         std::vector<std::string> dirs;
-        size_t                   start = 0;
+        size_t                   start = 0, from = std::string::npos;
         for (size_t slash = n.find('/'); slash != std::string::npos; slash = n.find('/', start)) {
-            dirs.push_back(n.substr(start, slash - start));
+            auto const it = only.find(std::string_view(n).substr(0, slash + 1));
+            if (it != only.end() && !it->second.second && it->second.first.ends_with('/')) { // goes on in the next folder's name
+                size_t const next = n.find('/', slash + 1);
+                if (next != std::string::npos) {
+                    if (from == std::string::npos) from = start;
+                    start = slash + 1;
+                    continue;
+                }
+            }
+            size_t const begin = std::exchange(from, std::string::npos);
+            dirs.push_back(n.substr(begin == std::string::npos ? start : begin, slash - (begin == std::string::npos ? start : begin)));
             start = slash + 1;
         }
         size_t common = 0;
@@ -251,7 +285,7 @@ void pathTree(std::vector<std::string> const& names, std::string const& needle, 
         if (closed < 0) row(n);
     }
     pop(0);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 }
 
 } // namespace
@@ -259,10 +293,11 @@ void pathTree(std::vector<std::string> const& names, std::string const& needle, 
 // ---- state --------------------------------------------------------------------------------------
 
 struct StudioApp::Impl {
-    enum Panel { Blocks, Models, Textures, Preview, Canvas, Details, Paint, Check, Elements, Files, Code, PanelCount };
+    enum Panel { Blocks, Models, Textures, Preview, Canvas, Details, Paint, Check, Elements, Files, Code, Game, PanelCount };
     static char const* panelId(int p) {
         static char const* ids[] = {"###blocks", "###models", "###textures", "###preview", "###canvas", "###details",
-                                    "###paint",  "###check",  "###elements", "###files",   "###code"};
+                                    "###paint",  "###check",  "###elements", "###files",   "###code",     "###game"};
+        static_assert(sizeof ids / sizeof *ids == PanelCount);
         return ids[p];
     }
 
@@ -277,6 +312,8 @@ struct StudioApp::Impl {
     Keymap               keymap;
     int                  capturing = -1; // the action waiting for a new key in the settings
     int                  settingsPage = 0;
+    std::optional<fs::path> openAsked; // another pack to open once the question about unsaved work is answered
+    bool                 bsBroken = false; // the shown block's state file is in the pack but cannot be read
     bool                 closeAsked = false, quitNow = false; // closing the window with an unsaved painting
 
     // Updating: the check and the download run on their own threads and leave their results here.
@@ -306,9 +343,11 @@ struct StudioApp::Impl {
     Sources                     src;
     TextureStore                store;
     std::future<Baked>          pending;
+    std::shared_ptr<std::atomic<bool>> stopBake;
+    std::vector<std::future<Baked>>    oldBakes; // given up, about to end
     bool                        baking = false, rebakeAgain = false;
     double                      rebakeAt = 0;
-    std::optional<Baked>        baked;
+    std::shared_ptr<Baked const> baked; // shared with a web page being made
     std::optional<fs::path>     pendingOpen;
 
     // The pack's files.
@@ -320,7 +359,7 @@ struct StudioApp::Impl {
     std::string               javaBlock;
     State                     jstate;
     std::optional<Blockstate> bs;
-    int                       bsFrom = 0; // 1 pack, 2 Java vanilla
+    int                       bsFrom = 0; // 1 pack, 2 Java vanilla, 3 the built-in states with the pack's models
     std::string               modelPreview;
     std::string               focusTexture;
     std::string               selectAfterOpen, paintAfterOpen;
@@ -386,6 +425,11 @@ struct StudioApp::Impl {
     static constexpr float  kLayerLift = 0.05f; // pixels each layer sits out from the one below
     std::vector<int>          focusRequests; // panels to bring forward next frame
     bool                      layoutReset = false;
+    int                       modeMenuOpen = -1; // the mode group whose menu is open
+    int                       modeMenuWant = -1; // ... to be opened in the next frame (a click closes any popup first)
+    bool                      modeMenuPinned = false; // opened by a click: stays when the mouse leaves
+    int                       modeHover = -1;         // the group under the mouse, and since when
+    double                    modeHoverAt = 0, modeMenuLeftAt = 0;
     bool                      paintMode = false, paintLayoutReset = false; // the painting layout (its own docks)
     bool                      modelMode = false, modelLayoutReset = false; // the modelling layout (its own docks)
     int                       uvFace    = 1;                               // the face the UV editor shows (kFaceNames order)
@@ -536,6 +580,7 @@ struct StudioApp::Impl {
     // Studio's shapes of every state written into the pack as the block's own models and blockstate.
     bool writeShapeBlock() {
         auto const& all = statesOf(javaBlock).all;
+        if (bsFrom == 3) return false; // the pack has its own models: startBlock() writes the states for them
         if (all.empty() || all.size() > 4096 || !shapeOf(javaBlock, all.front())) return false;
         std::map<std::string, std::string> written; // studio name -> pack name
         Blockstate                         out;
@@ -557,10 +602,12 @@ struct StudioApp::Impl {
                             if (v.is_string() && v.get<std::string>().starts_with("bedrock:")) {
                                 std::string const src0 = v.get<std::string>();
                                 std::string const tname = "block/" + resourceName(src0.substr(src0.rfind('/') + 1));
-                                if (auto const& e = store.get(src0); !e.image.empty()) writeFile(texturePath(pack->folder, tname), java::encodePng(e.image));
+                                std::error_code ec;
+                                if (auto const& e = store.get(src0); !e.image.empty() && !fs::exists(texturePath(pack->folder, tname), ec)) writeFile(texturePath(pack->folder, tname), java::encodePng(e.image));
                                 v = "minecraft:" + tname;
                             }
-                    writeFile(modelPath(name), m.is_object() ? m.dump(2) : shapeModels[key]);
+                    std::error_code ec; // (a model the pack has already is the author's: it stays)
+                    if (!fs::exists(modelPath(name), ec)) writeFile(modelPath(name), m.is_object() ? m.dump(2) : shapeModels[key]);
                     written[key] = name;
                 }
                 p.model = written[key];
@@ -574,12 +621,14 @@ struct StudioApp::Impl {
     // The model whose parts are edited.
     std::string                        editName;  // "block/x"
     Json                               editJson;  // its file, being changed
+    std::optional<std::string>         editText;  // that file as last read or written (none: not in the pack)
     Json                               inheritedParts = Json::array(); // the parts it shows when it has none of its own
     bool                               editOwn = false; // the pack holds it with its own parts
     int                                selPart = -1;
     Placement                          partPlace; // how the edited model is turned in the view (blockstate x / y)
     std::vector<Json>                  partUndo, partRedo;
     std::map<std::string, std::string> modelOverrides; // shown before it is saved
+    MaskedPictures                     gameMasks;      // the game view's grass sides (of `baked`'s pictures)
     std::map<std::string, std::string> shapeModels;    // Studio's shapes of vanilla blocks with no model
     double                             partSaveAt = 0;
     Json                               clipPart;
@@ -666,12 +715,15 @@ struct StudioApp::Impl {
                 int const   first = dl->VtxBuffer.Size;
                 ImVec2 const sz   = ImGui::CalcTextSize(label.c_str());
                 ImVec2 const c{at.x + w / 2, at.y + h / 2};
-                dl->AddText({c.x - sz.x / 2, c.y - sz.y / 2}, ore::color::Text, label.c_str());
+                // Written to the right of its middle, then turned round it: the letters left of the strip would be left out.
+                dl->PushClipRectFullScreen();
+                dl->AddText({c.x, c.y - sz.y / 2}, ore::color::Text, label.c_str());
                 for (int i = first; i < dl->VtxBuffer.Size; ++i) { // a quarter turn clockwise about the centre
                     ImVec2& p = dl->VtxBuffer[i].pos;
-                    ImVec2 const d{p.x - c.x, p.y - c.y};
+                    ImVec2 const d{p.x - c.x - sz.x / 2, p.y - c.y};
                     p = {c.x - d.y, c.y + d.x};
                 }
+                dl->PopClipRect();
             }
             return hit;
         };
@@ -694,6 +746,15 @@ struct StudioApp::Impl {
         ImGui::SameLine(0, ore::s(4));
         return w + ore::s(4);
     }
+
+    // What could not be written, with the system's own reason.
+    static std::string failText(char const* what) {
+        std::string const why = writeError();
+        return why.empty() ? std::string(what) : std::format("{} ({})", what, why);
+    }
+    // Errors and warnings stay until they are clicked away or something newer is said.
+    bool messageShown() const { return !message.empty() && (messageError || messageWarn || ImGui::GetTime() - messageTime < 12); }
+    ImU32 messageColor() const { return messageError ? ore::color::Red : messageWarn ? ore::color::Yellow : ore::color::GreenEdge; }
 
     void setMessage(std::string text, bool error, bool warn = false) {
         fonts::note(text);
@@ -732,7 +793,14 @@ struct StudioApp::Impl {
     }
 
     void loadNames() {
+        texBlockNames.clear(); // (they are in the old language)
         if (game) names.load(game->root(), language());
+        // Their characters all at once: one by one, each new one on the screen has the font drawn again (0.1 s),
+        // and scrolling a list for the first time stutters.
+        if (game) {
+            for (auto const& b : javaBlocks()) fonts::note(names.name(b));
+            for (auto const& i : names.items()) fonts::note(names.name(i));
+        }
     }
 
     std::string displayName(std::string const& b) {
@@ -750,12 +818,96 @@ struct StudioApp::Impl {
         auto p = pack;
         auto v = vanilla;
         auto g = game;
-        baking  = true;
-        pending = std::async(std::launch::async, [p, v, g] { return bakePack(*p->assets, v.get(), g.get()); });
+        baking   = true;
+        stopBake = std::make_shared<std::atomic<bool>>(false);
+        pending  = std::async(std::launch::async, [p, v, g, stop = stopBake] {
+            try {
+                Baked b        = bakePack(*p->assets, v.get(), g.get(), stop.get());
+                b.fileProblems = checkFiles(*p->assets, v.get(), g.get());
+                return b;
+            } catch (BakeStopped const&) {
+                return Baked{};
+            } catch (std::exception const& e) { // a file the baker cannot read: a problem in the list, not the end of Studio
+                Baked failed;
+                failed.result.problems.push_back(e.what());
+                return failed;
+            }
+        });
+    }
+    // A bake nobody waits for any more ends by itself, beside whatever comes next.
+    void dropBake() {
+        if (!baking) return;
+        *stopBake = true;
+        oldBakes.push_back(std::move(pending));
+        baking = false;
     }
     void scheduleRebake() { rebakeAt = ImGui::GetTime() + 0.8; }
 
-    void open(fs::path const& path) { pendingOpen = path; }
+    // Opening another pack: what is not saved in this one is asked about first.
+    void open(fs::path const& path) {
+        if (pack && path != pack->path && !unsaved().empty()) {
+            if (settings.autoSave && painter.isOpen() && painter.dirty()) savePainter();
+            if (!unsaved().empty()) {
+                openAsked = path, closeAsked = false;
+                return;
+            }
+        }
+        pendingOpen = path;
+    }
+
+    // The work that would be lost by leaving this pack or closing Studio, as shown in the question.
+    std::vector<std::string> unsaved() const {
+        std::vector<std::string> out;
+        if (!pack) return out;
+        if (painter.isOpen() && painter.dirty()) out.push_back(painter.name());
+        if (partSaveFailed && partSaveAt > 0) out.push_back(editName);
+        if (codeDirty()) out.push_back(codePath);
+        for (auto const& [path, text] : ruleChanges()) out.push_back(path);
+        return out;
+    }
+    // Saves all of it; false (with a message) when something could not be saved.
+    bool saveUnsaved() {
+        if (painter.isOpen() && painter.dirty() && !savePainter()) return false;
+        if (!savePartsNow()) return false;
+        if (codeDirty()) {
+            if (!codeErr.empty()) {
+                setMessage(tr(T().codeBroken, codePath), true);
+                show(Code), go(Code);
+                return false;
+            }
+            if (!saveCode()) {
+                show(Code), go(Code);
+                return false;
+            }
+        }
+        for (auto const& [path, text] : ruleChanges())
+            if (!writeFile(pack->folder / pathOf(path), text)) {
+                setMessage(failText(T().ctmWriteFailed), true);
+                return false;
+            }
+        ctmDrafts.clear(), citDrafts.clear(), ctmFormFor.clear(), citFormFor.clear();
+        ctmLoaded = citLoaded = false;
+        return true;
+    }
+    // Everything the editor holds of the open pack's files. Kept into another pack, it would be written over the
+    // other pack's files of the same names.
+    void forgetPack() {
+        painter.close(); // (before the store goes: a floating piece is put down on its picture)
+        if (tool == 2) tool = 0;
+        editName.clear(), editJson = Json(), editText.reset(), inheritedParts = Json::array(), editOwn = false, selPart = -1;
+        partUndo.clear(), partRedo.clear(), mergeSteps.clear(), removedBlank.clear(), modelOverrides.clear(), partSaveAt = 0, partSaveFailed = false;
+        partPlace = {}, gizmoAxis = -1, gizmoUsed = false;
+        layerCtx.reset(), layerStack.clear(), hiddenLayers.clear(), layerSel = 0;
+        picked = keepPicked = -1, preview.setHighlight(-1);
+        pbrUndo.clear(), pbrTex.clear(), pbrLoaded.clear(), pbrLastFocus.clear(), pbrLastPick = -2, pbrViewDirty = true;
+        codePath.clear(), codeText.clear(), codeSavedText.clear(), codeErr.clear(), codeReadOnly = codeChanged = false;
+        stateUndo.clear(), stateRedo.clear(), stateText.reset();
+        ctmDrafts.clear(), citDrafts.clear();
+        ctmFormFor.clear(), ctmPaintFor.clear(), ctmSelectAfter.clear(), ctmSel = -1, ctmRules.clear();
+        citFormFor.clear(), citSelectAfter.clear(), citSel = -1, citRules.clear();
+        splitDir = -1, splitTex.clear(), importAsk = false, importFiles.clear();
+        frames.clear();
+    }
     void reload() {
         if (!pack) return;
         watcher.rebase();
@@ -765,33 +917,39 @@ struct StudioApp::Impl {
     // Runs between frames: pictures the last frame drew can go now.
     void performOpen(fs::path const& path) {
         if (pack && pack->path == path && picked >= 0 && keepPicked < 0) keepPick(picked); // the same pack again: the same face stays picked
-        if (baking) pending.wait();
-        if (baking) baked = pending.get();
-        baking        = false;
+        if (!savePartsNow() && partSaveFailed && (!pack || pack->path != path)) return; // a change still waiting goes into the pack it was made in
         OpenError err = OpenError::None;
         auto      opened = openPack(path, err);
         if (!opened) {
             setMessage(openErrorText(err) + ": " + u8(path), true);
             return;
         }
+        dropBake(); // it is of the files as they were
+        rebakeAgain = false, rebakeAt = 0;
         bool const same = pack && pack->path == path;
+        if (!same) {
+            forgetPack();
+            preview.clearTextures(), gameMasks.clear();
+            baked.reset(), usedBy.clear();
+        }
         // The painter's unsaved picture survives a reload.
         std::string                keepName = painter.isOpen() ? painter.name() : std::string{};
         std::optional<java::Image> keep;
         TextureStore::Source       keepSource = TextureStore::None;
-        if (!keepName.empty() && painter.dirty()) keep = *painter.image(), keepSource = store.get(keepName).source;
+        if (!keepName.empty() && (painter.dirty() || painter.floating())) keep = *painter.image(), keepSource = store.get(keepName).source;
         preview.clearTextures();
         store.clear();
         metaCache.clear();
         icons.clear();
         pack = std::make_shared<OpenedPack>(std::move(*opened));
+        // The pack's kept colours (Studio's settings, by pack folder).
+        painter.swatches   = settings.swatches[u8(pack->folder)];
+        painter.onSwatches = [this] { settings.swatches[u8(pack->folder)] = painter.swatches; saveSettings(settings); };
         src  = Sources{pack->assets.get(), vanilla.get(), game.get(), &modelOverrides, &shapeModels};
         store.setSources(src);
         fonts::note(pack->title);
         if (!same) {
             javaBlock.clear(), jstate.clear(), modelPreview.clear(), focusTexture.clear();
-            painter.close();
-            keepName.clear();
             settings.remember(path);
             saveSettings(settings);
         }
@@ -800,6 +958,7 @@ struct StudioApp::Impl {
             painter.rebind(store.edit(keepName));
         }
         rescanPack();
+        if (same) reloadEdited(), refreshCode();
         if (!selectAfterOpen.empty()) {
             chooseBlock(selectAfterOpen), selectAfterOpen.clear();
             if (stateAfterOpen) jstate = *stateAfterOpen, loadBlockstate();
@@ -832,12 +991,12 @@ struct StudioApp::Impl {
                 if (kind == 0)
                     if (auto text = pack->assets->read(p)) {
                         auto j = Json::parse(*text, nullptr, false, true);
-                        if (j.is_object() && j.contains("tessera_studio") && j["tessera_studio"].value("kind", std::string{}) == "flat") kind = 1;
+                        if (j.is_object() && j.contains("tessera_studio") && valueOr(j["tessera_studio"], "kind", std::string{}) == "flat") kind = 1;
                         else if (j.is_object() && j.contains("elements") && j["elements"].is_array() && !j["elements"].empty()) {
                             // Flat: every part has no thickness on some axis.
                             bool flat = true;
                             for (auto const& e : j["elements"]) {
-                                auto const f = vec3(e.value("from", Json())), t2 = vec3(e.value("to", Json()));
+                                auto const f = vec3(valueOr(e, "from", Json())), t2 = vec3(valueOr(e, "to", Json()));
                                 flat &= std::abs(f[0] - t2[0]) < 0.01f || std::abs(f[1] - t2[1]) < 0.01f || std::abs(f[2] - t2[2]) < 0.01f;
                             }
                             if (flat) kind = 1;
@@ -846,22 +1005,49 @@ struct StudioApp::Impl {
                 modelKind[name] = kind;
             }
         ownTextures = packTextures(*pack->assets);
+        { // the game's pictures the pack overrides (textures/blocks/x.png, e.g. painted over in Studio)
+            std::error_code ec;
+            for (char const* dir : {"textures/blocks", "textures/items"})
+                for (auto it = fs::recursive_directory_iterator(pack->folder / dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+                    if (it->is_regular_file(ec) && it->path().extension() == ".png") {
+                        std::string rel = u8(fs::relative(it->path(), pack->folder, ec).replace_extension());
+                        std::replace(rel.begin(), rel.end(), '\\', '/');
+                        ownTextures.push_back("bedrock:" + rel);
+                    }
+            std::sort(ownTextures.begin(), ownTextures.end());
+        }
+        locateProblems();
     }
 
     void loadBlockstate() {
         bs.reset();
-        bsFrom = 0;
+        bsFrom   = 0;
+        bsBroken = false;
+        stateText.reset();
         if (javaBlock.empty()) return;
-        if (auto t = src.readBlockstate(javaBlock, &bsFrom)) bs = Blockstate::parse(*t);
+        if (auto t = src.readBlockstate(javaBlock, &bsFrom)) {
+            bs       = Blockstate::parse(*t);
+            bsBroken = !bs && bsFrom == 1; // the pack has it, with a mistake in it: not the same as not having it
+            if (bsFrom == 1) stateText = std::move(t);
+        }
         if (!bs) bsFrom = 0;
+    }
+    std::string stateFile(std::string const& block) const { return "assets/minecraft/blockstates/" + block + ".json"; }
+    // Adding a block writes its state file: never over one that is only broken.
+    bool stateBroken() {
+        if (!bsBroken) return false;
+        setMessage(tr(T().stateBroken, javaBlock), true);
+        return true;
     }
 
     void takeBake() {
+        std::erase_if(oldBakes, [](auto& b) { return b.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
         if (!baking || pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         baking = false;
         // The old bake's pictures may be cached by address: drop every upload (between frames).
         preview.clearTextures();
-        baked = pending.get();
+        gameMasks.clear();
+        baked = std::make_shared<Baked const>(pending.get());
         usedBy.clear();
         for (auto const& r : baked->rules) {
             std::string const bed  = r.value("block", std::string{});
@@ -899,7 +1085,7 @@ struct StudioApp::Impl {
                     std::string const v = v0.is_string() ? v0.get<std::string>() : v0.dump();
                     std::string       have;
                     if (auto b = bedState.find(k); b != bedState.end()) have = b->second;
-                    else if (k.starts_with("tessera:") && jstate.contains(k.substr(8))) have = jstate.at(k.substr(8));
+                    else if (auto p = jstate.find(javaPropertyOf(k)); p != jstate.end()) have = p->second;
                     else continue;
                     ok &= have == v;
                     ++n;
@@ -933,6 +1119,9 @@ struct StudioApp::Impl {
         if (relayer && picked >= 0) pickLayers(picked);
         relayer = false;
         refreshLayers();
+        if (std::exchange(layerFollow, false) && !layerStack.empty() &&
+            std::none_of(layerStack.begin(), layerStack.end(), [&](Layer const& l) { return l.tex == painter.name(); }))
+            followPainter(layerStack[0].tex), refreshLayers(); // the painted layer went with the undo
     }
 
     // ---- layers ----
@@ -941,9 +1130,9 @@ struct StudioApp::Impl {
     bool layerModel(bool own) {
         if (!layerCtx) return false;
         if (editName != layerCtx->model) {
-            savePartsNow();
+            if (!savePartsNow()) return false;
             editName = layerCtx->model;
-            partUndo.clear(), partRedo.clear();
+            partUndo.clear(), partRedo.clear(), mergeSteps.clear();
             loadEditJson();
         }
         if (own && !editOwn) makeEditable();
@@ -962,9 +1151,11 @@ struct StudioApp::Impl {
         Json const& base = els[size_t(b)];
         std::string bt;
         if (base.contains("faces") && base["faces"].contains(layerCtx->face)) bt = normalName(m.resolve(base["faces"][layerCtx->face].value("texture", std::string{})));
-        layerStack.push_back({b, bt, T().layerBase});
+        std::string const named = base.contains("name") && base["name"].is_string() ? base["name"].get<std::string>() : std::string{};
+        layerStack.push_back({b, bt, named.empty() ? std::string(T().layerBase) : std::format("{} · {}", T().layerBase, named)}); // (a layer split off is a part with a name)
         for (int k = b + 1; k < int(els.size()); ++k) {
             Json const& el = els[size_t(k)];
+            if (!isLayer(el) && sameBox(el, base) && el.value("name", Json()).is_string()) break; // a layer split off: what is above it lies on that part
             if (!isLayer(el) || !sameBox(el, base) || !el.contains("faces") || !el["faces"].contains(layerCtx->face)) continue;
             layerStack.push_back({k, normalName(m.resolve(el["faces"][layerCtx->face].value("texture", std::string{}))), el["name"].get<std::string>().substr(6)});
         }
@@ -1020,8 +1211,8 @@ struct StudioApp::Impl {
 
     // The model written now (layers change pictures and parts together).
     void writeLayers() {
-        if (writeFile(modelPath(editName), editJson.dump(2))) watcher.rebase();
         partSaveAt = 0;
+        if (!writeEdited(editJson)) return;
         if (hiddenLayers.empty()) modelOverrides.erase(editName);
         else modelOverrides[editName] = shownJson().dump();
         icons.clear();
@@ -1078,6 +1269,7 @@ struct StudioApp::Impl {
         int const to = layerSel + by;
         if (!layerModel(true) || layerSel < 1 || to < 1 || to >= int(layerStack.size())) return;
         pushPartUndo();
+        painter.pushOther(partUndo.size());
         Json& els = editJson["elements"];
         std::swap(els[size_t(layerStack[size_t(layerSel)].el)], els[size_t(layerStack[size_t(to)].el)]);
         std::string const keep = layerStack[size_t(layerSel)].tex;
@@ -1144,12 +1336,13 @@ struct StudioApp::Impl {
         auto& t = T();
         if (!layerModel(true) || layerSel < 1 || layerSel >= int(layerStack.size())) return;
         Layer const top = layerStack[size_t(layerSel)], under = layerStack[size_t(layerSel - 1)];
-        if (painter.isOpen() && painter.dirty()) savePainter();
+        if (painter.isOpen() && painter.dirty() && !savePainter()) return;
         java::Image const  src = store.get(top.tex).image;
         java::Image*       dst = store.edit(under.tex);
         if (src.empty() || !dst || dst->empty()) return;
         int const sfh = src.height > src.width && src.height % src.width == 0 ? src.width : src.height;
         int const dfh = dst->height > dst->width && dst->height % dst->width == 0 ? dst->width : dst->height;
+        java::Image const before = *dst;
         Json const& el = editJson["elements"][size_t(top.el)];
         for (auto const& [key, f] : el["faces"].items()) {
             auto const r = faceRect(el, key, dst->width, dfh);
@@ -1178,7 +1371,10 @@ struct StudioApp::Impl {
         store.setSource(under.tex, TextureStore::Pack);
         if (std::find(ownTextures.begin(), ownTextures.end(), under.tex) == ownTextures.end()) ownTextures.push_back(under.tex), std::sort(ownTextures.begin(), ownTextures.end());
         preview.refresh(dst);
+        java::Image const after = *dst;
+        size_t const      had   = partUndo.size();
         deleteLayer();
+        if (partUndo.size() > had) mergeSteps.push_back({partUndo.size(), under.tex, before, after});
         if (painter.isOpen() && painter.name() != under.tex) openPainter(under.tex);
         setMessage(tr(t.layerMerged, under.tex), false);
     }
@@ -1186,6 +1382,7 @@ struct StudioApp::Impl {
     void splitLayer() {
         if (!layerModel(true) || layerSel < 1 || layerSel >= int(layerStack.size())) return;
         pushPartUndo();
+        painter.pushOther(partUndo.size());
         int const el = layerStack[size_t(layerSel)].el;
         editJson["elements"][size_t(el)]["name"] = std::string(T().layerPart) + " " + layerStack[size_t(layerSel)].label;
         writeLayers();
@@ -1250,7 +1447,7 @@ struct StudioApp::Impl {
         // New layers.
         if (ore::button("##addface", t.layerAddFace, ore::Variant::Primary)) addLayer(false);
         if (ImGui::IsItemHovered()) ore::tooltip(t.layerAddFaceTip);
-        ImGui::SameLine();
+        flowGroup({t.layerAddWhole}); // under it when the panel is narrow
         if (ore::button("##addwhole", t.layerAddWhole, ore::Variant::Dark)) addLayer(true);
         if (ImGui::IsItemHovered()) ore::tooltip(t.layerAddWholeTip);
         // The chosen layer.
@@ -1264,6 +1461,7 @@ struct StudioApp::Impl {
             ImGui::InputText("##lname", layerNameBuf, sizeof(layerNameBuf));
             if (ImGui::IsItemDeactivatedAfterEdit() && layerModel(true) && std::strlen(layerNameBuf)) {
                 pushPartUndo();
+                painter.pushOther(partUndo.size());
                 editJson["elements"][size_t(layerStack[size_t(layerSel)].el)]["name"] = std::string("layer:") + layerNameBuf;
                 writeLayers();
                 refreshLayers();
@@ -1300,8 +1498,9 @@ struct StudioApp::Impl {
         painter.setStack(std::move(below), std::move(above));
     }
 
+    bool gameAsIs = false; // In game view: nothing of the pack applies, the block is the game's own
     void rebuildView() {
-        viewDirty = false;
+        viewDirty = false, gameAsIs = false;
         // The same block shown again (a reload, a new bake): the picked face stays picked.
         std::string const viewKey = std::format("{}|{}|{}|{}", javaBlock, Json(jstate).dump(), modelPreview, int(gameView));
         if (picked >= 0 && keepPicked < 0 && viewKey == lastViewKey) keepPick(picked);
@@ -1313,12 +1512,19 @@ struct StudioApp::Impl {
             return;
         }
         if (gameView && !modelPreview.size()) {
-            if (Json const* r = bakedRule()) {
-                drawn.quads = ruleQuads(*r, baked->result.textures);
+            // A rule with pictures only, or none: the game keeps the block's own shape, whatever model the pack has for it.
+            Drawn own;
+            if (auto shape = shapeOf(javaBlock, jstate)) own = drawPlacements(src, store, shape->placements, javaBlock, jstate);
+            else own = drawBedrockCube(game.get(), store, javaBlock);
+            Json const* r = bakedRule();
+            gameAsIs      = !r && !javaBlock.empty();
+            if (gameAsIs) drawn = std::move(own);
+            if (r) {
+                drawn.quads = gameQuads(*r, baked->result.textures, own.quads, tintFor(javaBlock, jstate), gameMasks);
                 for (auto const& q : drawn.quads) {
                     std::string name;
                     for (auto const& [n, img] : baked->result.textures)
-                        if (&img == q.tex) {
+                        if (auto m = gameMasks.find({&img, tintFor(javaBlock, jstate)}); &img == q.tex || (m != gameMasks.end() && &m->second == q.tex)) {
                             auto s = baked->result.textureSources.find(n);
                             name   = s != baked->result.textureSources.end() && !s->second.empty() ? s->second.front() : n;
                             break;
@@ -1328,7 +1534,7 @@ struct StudioApp::Impl {
             }
         } else if (!modelPreview.empty()) drawn = drawPlacements(src, store, {Placement{modelPreview}}, "", {});
         else if (!javaBlock.empty()) {
-            if (bs) drawn = drawPlacements(src, store, bs->placementsFor(jstate), javaBlock, jstate);
+            if (bs) drawn = drawBlockstate(*bs, bsFrom, javaBlock, jstate);
             else if (auto shape = shapeOf(javaBlock, jstate)) drawn = drawPlacements(src, store, shape->placements, javaBlock, jstate);
             else drawn = drawBedrockCube(game.get(), store, javaBlock);
         }
@@ -1352,6 +1558,17 @@ struct StudioApp::Impl {
                     break;
                 }
         }
+    }
+
+    // A block from its blockstate. Java draws signs, beds, chests, fluids... in code: its own files give them a
+    // model with a picture and no parts, so Studio's shape shows them (what a pack gives is shown as it is).
+    Drawn drawBlockstate(Blockstate const& states, int from, std::string const& b, State const& state) {
+        auto const ps = states.placementsFor(state);
+        Drawn      d  = drawPlacements(src, store, ps, b, state);
+        if (from != 1 && d.quads.empty() && !ps.empty())
+            if (auto shape = shapeOf(b, state)) d = drawPlacements(src, store, shape->placements, b, state);
+            else if (b.ends_with("shulker_box")) d = drawBedrockCube(game.get(), store, b);
+        return d;
     }
 
     // Studio's own shape for a vanilla block (its models go into shapeModels).
@@ -1431,7 +1648,7 @@ struct StudioApp::Impl {
         Preview3D::pixelArt(dl, true);
         ImGui::Image(preview.texture(img), {size, size}, {0, 0}, {1, v});
         Preview3D::pixelArt(dl, false);
-        if (paintName && !paintName->starts_with("bedrock:") && ImGui::IsItemHovered()) {
+        if (paintName && canPaint(*paintName) && ImGui::IsItemHovered()) {
             dl->AddRect(p0, {p0.x + size, p0.y + size}, ore::color::Yellow, 0, 0, 2);
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ore::tooltip(T().clickToPaint);
@@ -1452,14 +1669,34 @@ struct StudioApp::Impl {
             std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
             (ext == L".png" ? pngs : models).push_back(f);
         }
+        if (auto names = importReplaces(pack->folder, pngs, false); !names.empty()) { // which one is wanted is asked first
+            importAsk = true, importFiles = files, importNames = std::move(names);
+            return;
+        }
+        importNow(files, false);
+    }
+    void importNow(std::vector<fs::path> const& files, bool keepBoth) {
+        std::vector<fs::path> pngs, models;
+        for (auto const& f : files) {
+            std::wstring ext = f.extension().wstring();
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+            (ext == L".png" ? pngs : models).push_back(f);
+        }
         std::vector<std::string> failed;
-        auto made = importTextures(pack->folder, pngs, false, failed);
+        auto made = importTextures(pack->folder, pngs, false, failed, keepBoth);
         for (auto const& m : models) importModelFile(m);
         if (!failed.empty()) {
             std::string list;
             for (auto const& f : failed) list += (list.empty() ? "" : ", ") + f;
             setMessage(tr(T().importFailed, list), true);
-        } else if (!made.empty()) setMessage(tr(T().imported, made.size()), false);
+        } else if (!made.empty()) {
+            std::string msg = tr(T().imported, made.size());
+            if (made.size() <= 3 && std::any_of(pngs.begin(), pngs.end(), [](fs::path const& f) { return resourceNameLoses(u8(f.stem())); })) { // their new names
+                msg += ": ";
+                for (size_t i = 0; i < made.size(); ++i) msg += (i ? ", " : "") + made[i];
+            }
+            setMessage(msg, false);
+        }
         if (!made.empty()) {
             focusTexture = made.front();
             go(Textures);
@@ -1468,8 +1705,13 @@ struct StudioApp::Impl {
     }
 
     void importModelFile(fs::path const& file) {
-        std::string error;
-        auto        m = importModel(pack->folder, file, error);
+        std::string   error;
+        ImportedModel m;
+        try {
+            m = importModel(pack->folder, file, error);
+        } catch (std::exception const& e) { // a value of the wrong type in it
+            m = {}, error = e.what();
+        }
         if (m.model.empty()) {
             setMessage(tr(T().importFailed, u8(file.filename()) + " (" + error + ")"), true);
             return;
@@ -1484,9 +1726,12 @@ struct StudioApp::Impl {
         viewDirty = true;
     }
 
+    // Pictures that can go on the canvas: the pack's and Java ones, and the game's own Bedrock pictures
+    // ("bedrock:textures/blocks/x"), which are saved into the pack under the same Bedrock path.
+    bool canPaint(std::string const& name) const { return !name.empty() && (!name.starts_with("bedrock:") || editable()); }
     bool inPack(std::string const& tex) const {
         std::error_code ec;
-        return editable() && !tex.starts_with("bedrock:") && fs::exists(texturePath(pack->folder, tex), ec);
+        return editable() && fs::exists(texturePath(pack->folder, tex), ec); // ("bedrock:": the pack's override of it)
     }
 
     // Picks a face while painting: its picture goes on the canvas, nothing is painted yet.
@@ -1496,7 +1741,7 @@ struct StudioApp::Impl {
         selectPart(picked);
         pickLayers(quad);
         std::string const& name = drawn.textures[size_t(quad)];
-        if (name.empty() || name.starts_with("bedrock:")) go(Details); // nothing to paint there: show what it is
+        if (!canPaint(name)) go(Details); // nothing to paint there: show what it is
         else if (name != painter.name()) openPainter(name);
     }
 
@@ -1504,7 +1749,7 @@ struct StudioApp::Impl {
     // so the paint panel has its brushes and colours right away.
     void startPaintTool() {
         tool              = 2;
-        auto paintable    = [](std::string const& n) { return !n.empty() && !n.starts_with("bedrock:"); };
+        auto paintable    = [&](std::string const& n) { return canPaint(n); };
         std::string name  = painter.isOpen() ? painter.name() : std::string();
         if (!paintable(name) && picked >= 0 && size_t(picked) < drawn.textures.size()) name = drawn.textures[size_t(picked)];
         if (!paintable(name)) name = focusTexture;
@@ -1519,27 +1764,28 @@ struct StudioApp::Impl {
     }
 
     // The canvas follows what is chosen (another picture, face or block) without changing the tool.
-    void followPainter(std::string const& name) {
-        if (!painter.isOpen() || name.empty() || name.starts_with("bedrock:") || name == painter.name()) return;
-        if (painter.dirty()) savePainter();
+    // (The name is a copy: saving the old picture can move the list it comes from.)
+    void followPainter(std::string name) {
+        if (!painter.isOpen() || !canPaint(name) || name == painter.name()) return;
+        if (painter.dirty() && !savePainter()) return; // (it would be lost: the canvas keeps it)
         java::Image* img = store.edit(name);
         if (img->empty()) return; // only pictures that exist
-        painter.onOther = [this](bool again) { again ? redoParts() : undoParts(); };
+        painter.onOther = [this](bool again, size_t step) { return otherStep(again, step); };
         painter.open(name, img);
         painter.setMeta(readMeta(name));
     }
 
-    void openPainter(std::string const& name) {
-        if (name.empty() || name.starts_with("bedrock:")) return;
+    void openPainter(std::string name) { // (a copy, as above)
+        if (!canPaint(name)) return;
         closeDrawerForWork();
-        if (painter.isOpen() && painter.dirty() && painter.name() != name) savePainter();
+        if (painter.isOpen() && painter.dirty() && painter.name() != name && !savePainter()) return;
         java::Image* img = store.edit(name);
         if (img->empty()) { // a texture nothing has yet: a blank one
             img->width = img->height = 16;
             img->pixels.assign(256, 0);
             store.setSource(name, TextureStore::New);
         }
-        painter.onOther = [this](bool again) { again ? redoParts() : undoParts(); };
+        painter.onOther = [this](bool again, size_t step) { return otherStep(again, step); };
         painter.open(name, img);
         painter.setMeta(readMeta(name));
         tool = 2;
@@ -1563,27 +1809,33 @@ struct StudioApp::Impl {
     // Ends painting: the picture is saved (when changed) and the canvas goes away.
     void closePainter() {
         if (!painter.isOpen()) return;
-        if (painter.dirty()) savePainter();
+        if (painter.dirty() && !savePainter()) return;
         painter.close();
         if (tool == 2) tool = 0;
     }
 
-    void savePainter() {
-        if (!painter.isOpen()) return;
+    bool savePainter() {
+        if (!painter.isOpen()) return true;
+        lastStroke = ImGui::GetTime(); // (saving by itself: tried again a moment later, not every frame)
         if (!editable()) {
             setMessage(T().needFolderPack, true);
-            return;
+            return false;
         }
-        if (!writeFile(texturePath(pack->folder, painter.name()), java::encodePng(*painter.image()))) {
-            setMessage(T().exportFailed, true);
-            return;
+        // As it looks: a piece being moved is in the file where it is now, and can still be moved.
+        if (!writeFile(texturePath(pack->folder, painter.name()), java::encodePng(painter.flattened()))) {
+            setMessage(failText(T().saveFailed), true);
+            return false;
         }
         if (painter.metaTouched()) { // the animation's .mcmeta next to it
             fs::path meta = texturePath(pack->folder, painter.name());
             meta += ".mcmeta";
             std::error_code ec;
-            if (painter.meta().is_object() && !painter.meta().empty()) writeFile(meta, painter.meta().dump(2));
-            else fs::remove(meta, ec);
+            if (painter.meta().is_object() && !painter.meta().empty()) {
+                if (!writeFile(meta, painter.meta().dump(2))) {
+                    setMessage(failText(T().saveFailed), true);
+                    return false;
+                }
+            } else fs::remove(meta, ec);
         }
         watcher.rebase();
         metaCache.erase(painter.name());
@@ -1595,14 +1847,15 @@ struct StudioApp::Impl {
         }
         setMessage(tr(T().saved, painter.name()), false);
         scheduleRebake();
+        return true;
     }
 
-    void openExternal(std::string const& name) {
+    void openExternal(std::string name) { // (a copy, as above)
         if (!editable()) {
             setMessage(T().needFolderPack, true);
             return;
         }
-        if (painter.isOpen() && painter.name() == name && painter.dirty()) savePainter();
+        if (painter.isOpen() && painter.name() == name && painter.dirty() && !savePainter()) return;
         if (!inPack(name)) {
             auto const& e = store.get(name);
             java::Image img = e.image;
@@ -1635,6 +1888,89 @@ struct StudioApp::Impl {
         }
     }
 
+    // The block is the game's own again: its state file goes to the Recycle Bin, its models and pictures stay.
+    void takeOut(std::string const& block) {
+        fs::path const file   = pack->folder / pathOf(stateFile(block));
+        auto           before = readFile(file);
+        if (!moveToRecycleBin(file)) return setMessage(failText(T().saveFailed), true);
+        stateUndo.push_back({block, std::move(before), std::nullopt});
+        stateRedo.clear();
+        if (codePath == stateFile(block)) codePath.clear(), codeText.clear(), codeSavedText.clear(), codeErr.clear();
+        setMessage(tr(T().takenOut, displayName(block)), false);
+        selectAfterOpen = block;
+        reload();
+    }
+
+    // ---- another name for a picture or a model ----
+
+    bool                     renameOpen = false, renameModel = false;
+    std::string              renameFrom;
+    std::vector<std::string> renameUsers;
+    char                     renameTo[160] = "";
+    void askRename(bool model, std::string const& name) {
+        renameModel = model, renameFrom = model ? normalName(name) : name;
+        renameUsers = assetUsers(*pack->assets, model, renameFrom);
+        std::snprintf(renameTo, sizeof(renameTo), "%s", renameFrom.c_str());
+        renameOpen = true;
+    }
+    void renameDialog() {
+        auto& t = T();
+        if (!beginDialog("##rename", renameOpen, 520)) return;
+        ore::text(renameModel ? t.renameModelTitle : t.renameTextureTitle, ore::color::Text, fonts::title());
+        ore::text(renameFrom.c_str(), ore::color::TextDim);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::InputText("##to", renameTo, sizeof(renameTo));
+        std::string to, part;
+        for (char const* c = renameTo;; ++c) { // as Java allows names, folder by folder
+            if (*c && *c != '/') part += *c;
+            else {
+                if (!part.empty()) to += (to.empty() ? "" : "/") + resourceName(part);
+                part.clear();
+                if (!*c) break;
+            }
+        }
+        if (to.find('/') == std::string::npos && !to.empty()) to = renameFrom.substr(0, renameFrom.rfind('/') + 1) + to;
+        std::error_code ec;
+        bool const      taken = to != renameFrom && !to.empty() && fs::exists(renameModel ? modelPath(to) : texturePath(pack->folder, to), ec);
+        if (to != renameTo && !to.empty()) ore::text(tr(t.renameBecomes, to).c_str(), ore::color::TextDim);
+        if (taken) ore::textWrapped(t.renameTaken, ore::color::Yellow);
+        ImGui::Spacing();
+        ore::textWrapped(tr(t.renameUsers, renameUsers.size()).c_str(), ore::color::TextDim);
+        ore::textWrapped(renameModel ? t.renameModelNote : t.renameTextureNote, ore::color::TextDim);
+        ImGui::Spacing();
+        bool const ok = !to.empty() && to != renameFrom && !taken;
+        if (ore::button("##ren", t.rename, ore::Variant::Primary, {0, 0}, !ok) || (ok && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) renameNow(to);
+        ImGui::SameLine();
+        if (ore::button("##cren", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape)) renameOpen = false;
+        ImGui::EndPopup();
+    }
+    void renameNow(std::string const& to) {
+        // Everything on its way into a file first: the files are about to change under it.
+        if ((painter.dirty() && !savePainter()) || !savePartsNow()) return;
+        if (codeDirty() && !saveCode()) return setMessage(tr(T().codeBroken, codePath), true);
+        std::string error   = T().renameUnreadable;
+        auto const  changed = renameAsset(pack->folder, *pack->assets, renameModel, renameFrom, to, error);
+        if (!changed) { // (the dialog stays, with the reason in it)
+            setMessage(tr(T().renameFailed, error), true);
+            return reload();
+        }
+        renameOpen = false;
+        setMessage(tr(T().renamed, renameFrom, to, *changed), false);
+        stateUndo.clear(), stateRedo.clear(); // (their texts have the old name)
+        if (renameModel) {
+            if (editName == renameFrom) editName = to, partUndo.clear(), partRedo.clear(), mergeSteps.clear(), modelOverrides.erase(renameFrom);
+            if (normalName(modelPreview) == renameFrom) modelPreview = to;
+            if (codePath == "assets/minecraft/models/" + renameFrom + ".json") codePath = "assets/minecraft/models/" + to + ".json";
+        } else {
+            if (painter.isOpen() && painter.name() == renameFrom) painter.close(), paintAfterOpen = to;
+            if (focusTexture == renameFrom) focusTexture = to;
+        }
+        viewDirty = true;
+        if (!javaBlock.empty()) selectAfterOpen = javaBlock, stateAfterOpen = jstate;
+        reload();
+    }
+
     fs::path modelPath(std::string const& m) const { return pack->folder / pathOf(assetPath(m, "models", ".json")); }
 
     void duplicate(int kind, std::string const& name) {
@@ -1655,9 +1991,61 @@ struct StudioApp::Impl {
         reload();
     }
 
+    // One step of a block's state file: its text before and after (none: it was not in the pack).
+    struct StateStep {
+        std::string                block;
+        std::optional<std::string> before, after;
+    };
+    std::vector<StateStep>     stateUndo, stateRedo;
+    std::optional<std::string> stateText; // the shown block's state file as last read or written
+    // Another program changed the file since: its version is shown, nothing is written over it.
+    bool stateChangedOutside() {
+        if (readFile(pack->folder / pathOf(stateFile(javaBlock))) == stateText) return false;
+        loadBlockstate();
+        icons.erase(javaBlock);
+        viewDirty = true;
+        setMessage(tr(T().changedOutside, stateFile(javaBlock)), false, true);
+        scheduleRebake();
+        return true;
+    }
+    void stateStep(bool again) {
+        auto &from = again ? stateRedo : stateUndo, &to = again ? stateUndo : stateRedo;
+        if (from.empty() || !editable()) return;
+        StateStep const s = from.back();
+        if (s.block != javaBlock || !modelPreview.empty()) chooseBlock(s.block);
+        auto const &now = again ? s.before : s.after, &want = again ? s.after : s.before;
+        fs::path const file = pack->folder / pathOf(stateFile(s.block));
+        if (readFile(file) != now) { // changed since by another program or in the JSON panel: that is not this step's to undo
+            from.clear();
+            loadBlockstate(), viewDirty = true;
+            return setMessage(tr(T().changedOutside, stateFile(s.block)), false, true);
+        }
+        if (want ? !writeFile(file, *want) : !moveToRecycleBin(file)) return setMessage(failText(T().saveFailed), true);
+        from.pop_back();
+        to.push_back(s);
+        watcher.rebase();
+        loadBlockstate();
+        if (!want) std::erase(packBlocks, s.block);
+        else if (std::find(packBlocks.begin(), packBlocks.end(), s.block) == packBlocks.end()) packBlocks.push_back(s.block), std::sort(packBlocks.begin(), packBlocks.end());
+        icons.erase(s.block);
+        viewDirty = true;
+        setMessage(tr(again ? T().stateRedone : T().stateUndone, displayName(s.block)), false);
+        scheduleRebake();
+    }
+
     void saveState() {
-        if (!bs || !editable()) return;
-        saveBlockstate(pack->folder, javaBlock, *bs);
+        if (!bs || !editable() || stateChangedOutside()) return;
+        auto before = stateText;
+        if (!saveBlockstate(pack->folder, javaBlock, *bs)) {
+            loadBlockstate(), viewDirty = true;
+            return setMessage(failText(T().saveFailed), true);
+        }
+        stateText = readFile(pack->folder / pathOf(stateFile(javaBlock)));
+        if (stateText != before) {
+            stateUndo.push_back({javaBlock, std::move(before), stateText});
+            if (stateUndo.size() > 100) stateUndo.erase(stateUndo.begin());
+            stateRedo.clear();
+        }
         bsFrom = 1;
         watcher.rebase();
         if (std::find(packBlocks.begin(), packBlocks.end(), javaBlock) == packBlocks.end()) {
@@ -1696,12 +2084,46 @@ struct StudioApp::Impl {
 
     void exportPack() {
         if (!editable()) return;
-        if (painter.dirty()) savePainter();
+        if ((painter.dirty() && !savePainter()) || !savePartsNow()) return; // (the message says why; an export without them would mislead)
         auto out = pickPath(window, Pick::SavePack, pack->folder.filename().wstring() + L".mcpack");
-        if (!out) return;
-        size_t files = 0;
-        if (exportMcpack(pack->folder, *out, pack->title, files)) setMessage(tr(T().exported, files, u8(*out)), false);
-        else setMessage(T().exportFailed, true);
+        if (out) exportPackTo(*out);
+    }
+    void exportPackTo(fs::path const& out) {
+        size_t                   files = 0;
+        std::vector<std::string> unreadable;
+        if (exportMcpack(pack->folder, out, pack->title, files, unreadable)) {
+            setMessage(tr(T().exported, files, u8(out)), false);
+            exportOpen = true, exportFile = out;
+            exportLeft = unsaved();
+        } else if (!unreadable.empty()) {
+            std::string names;
+            for (size_t i = 0; i < unreadable.size() && i < 5; ++i) names += (i ? ", " : "") + unreadable[i];
+            setMessage(tr(T().exportUnreadable, unreadable.size(), names), true);
+        } else setMessage(failText(T().exportFailed), true);
+    }
+
+    // After an export: where the file goes. The game's own import would not show a thing of it.
+    bool                     exportOpen = false;
+    fs::path                 exportFile;
+    std::vector<std::string> exportLeft; // changes not saved, so not in it
+    void exportDialog() {
+        auto& t = T();
+        if (!beginDialog("##exported", exportOpen, 560)) return;
+        ore::text(t.exportDoneTitle, ore::color::Text, fonts::title());
+        std::string const where = u8(exportFile);
+        fonts::note(where);
+        ore::textWrapped(where.c_str(), ore::color::TextDim);
+        ImGui::Spacing();
+        ore::textWrapped(t.exportDoneHow);
+        if (!exportLeft.empty()) {
+            ore::textWrapped(t.exportNotSaved, ore::color::Yellow);
+            for (auto const& u : exportLeft) ore::textWrapped(("· " + u).c_str(), ore::color::TextDim);
+        }
+        ImGui::Spacing();
+        if (ore::button("##expshow", t.revealFile, ore::Variant::Primary)) revealInExplorer(exportFile);
+        ImGui::SameLine();
+        if (ore::button("##expclose", t.close) || ImGui::IsKeyPressed(ImGuiKey_Escape)) exportOpen = false;
+        ImGui::EndPopup();
     }
 
     void unpack() {
@@ -1709,16 +2131,20 @@ struct StudioApp::Impl {
         auto dir = pickPath(window, Pick::Folder);
         if (!dir) return;
         fs::path const target = *dir / pack->path.stem();
-        size_t         files  = 0;
-        if (unpackTo(*pack->assets, target, files)) {
-            setMessage(tr(T().unpacked, u8(target)), false);
+        size_t         files  = 0, skipped = 0;
+        if (unpackTo(*pack->assets, target, files, skipped)) {
+            if (skipped) setMessage(tr(T().unpackedSkipped, u8(target), skipped), false, true);
+            else setMessage(tr(T().unpacked, u8(target)), false);
             open(target);
         } else setMessage(T().exportFailed, true);
     }
 
     void startNewPack() {
         newPackOpen = true;
-        std::snprintf(newName, sizeof(newName), "%s", "My Tessera Pack");
+        std::string     name = "My Tessera Pack";
+        std::error_code ec;
+        for (int i = 2; fs::exists(settings.newPackDir / pathOf(name), ec) && i < 1000; ++i) name = "My Tessera Pack " + std::to_string(i);
+        std::snprintf(newName, sizeof(newName), "%s", name.c_str());
         newDescription[0] = 0;
     }
 
@@ -1738,6 +2164,10 @@ struct StudioApp::Impl {
 
     void finishAddBlock() {
         bool ok = false;
+        // What the pack had for this block goes to the Recycle Bin (the dialog said it is replaced).
+        std::error_code ec;
+        for (fs::path const& old : {pack->folder / pathOf(stateFile(addJava)), addCustom && addKind == 0 ? fs::path() : modelPath("block/" + addJava)})
+            if (!old.empty() && fs::exists(old, ec)) moveToRecycleBin(old);
         if (addKind == 1 && !addSlots.empty() && !addSlots[0].empty()) { // a flat (2D) thing
             Json const        tex = {{"t", "minecraft:" + addSlots[0]}, {"particle", "minecraft:" + addSlots[0]}};
             auto              face = [](std::vector<char const*> fs) {
@@ -1773,7 +2203,7 @@ struct StudioApp::Impl {
             addOpen         = false;
             show(Blocks);
             reload();
-        } else setMessage(T().createFailed, true);
+        } else setMessage(failText(T().saveFailed), true);
     }
 
     // ---- top bar ----
@@ -1786,33 +2216,49 @@ struct StudioApp::Impl {
         if (!ImGui::BeginMenuBar()) return;
         for (char const* n : {t.menuFile, t.menuView, t.windows, t.settings, t.editView, t.gameView}) fonts::note(n);
         if (ImGui::BeginMenu(t.menuFile)) {
+            for (char const* n : {t.menuOpen, t.menuAdd, t.menuGame}) fonts::note(n);
             if (ImGui::MenuItem(t.newPack, chordOf(Action::NewPack).c_str())) startNewPack();
-            if (ImGui::MenuItem(t.openFolder, chordOf(Action::OpenFolder).c_str()))
-                if (auto p = pickPath(window, Pick::Folder)) open(*p);
-            if (ImGui::MenuItem(t.openFile))
-                if (auto p = pickPath(window, Pick::Pack)) open(*p);
+            if (ImGui::BeginMenu(t.menuOpen)) {
+                if (ImGui::MenuItem(t.openFolder, chordOf(Action::OpenFolder).c_str()))
+                    if (auto p = pickPath(window, Pick::Folder)) open(*p);
+                if (ImGui::MenuItem(t.openFile))
+                    if (auto p = pickPath(window, Pick::Pack)) open(*p);
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
-            if (ImGui::MenuItem(t.actImport, chordOf(Action::ImportTextures).c_str(), false, editable())) importImages(pickPaths(window, Pick::Images));
-            if (ImGui::MenuItem(t.actAddBlock, chordOf(Action::AddBlock).c_str(), false, editable())) startAddBlock();
-            ImGui::Separator();
-            if (ImGui::MenuItem(t.liveMenu, nullptr, liveActive(), bool(pack))) liveOpen = true, liveError.clear();
+            if (ImGui::BeginMenu(t.menuAdd, editable())) {
+                if (ImGui::MenuItem(t.actImport, chordOf(Action::ImportTextures).c_str())) importImages(pickPaths(window, Pick::Images));
+                if (ImGui::MenuItem(t.actAddBlock, chordOf(Action::AddBlock).c_str())) startAddBlock();
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(t.menuGame, bool(pack))) {
+                if (ImGui::MenuItem(t.liveMenu, nullptr, liveActive())) liveOpen = true, liveError.clear();
+                if (ImGui::MenuItem(t.panelGame, nullptr, false, !settings.liveGame.empty())) setMode(0), show(Game);
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             if (ImGui::MenuItem(t.reload, chordOf(Action::Reload).c_str(), false, bool(pack))) reload();
             if (pack && !editable()) {
                 if (ImGui::MenuItem(t.unpack)) unpack();
             } else if (ImGui::MenuItem(t.exportPack, chordOf(Action::Export).c_str(), false, editable()))
                 exportPack();
-            ImGui::Separator();
-            if (ImGui::MenuItem(t.settings)) settingsOpen = true;
+            if (ImGui::MenuItem(t.webMenu, nullptr, false, bool(pack))) startWebExport();
             ImGui::EndMenu();
         }
         if (pack && ImGui::BeginMenu(t.menuView)) {
-            if (ImGui::MenuItem(t.viewShape, nullptr, !flatView)) flatView = false;
-            if (ImGui::MenuItem(t.viewFlat, nullptr, flatView)) flatView = true;
-            ImGui::Separator();
-            for (auto const& v : cameraViews())
-                if (ImGui::MenuItem(v.label)) flatView = false, preview.setView(v.yaw, v.pitch);
-            if (ImGui::MenuItem(t.actResetView, chordOf(Action::ResetView).c_str())) flatView = false, preview.setView(-2.4f, 0.5f);
+            for (char const* n : {t.menuShow, t.menuCamera}) fonts::note(n);
+            if (ImGui::BeginMenu(t.menuShow)) {
+                if (ImGui::MenuItem(t.viewShape, nullptr, !flatView)) flatView = false;
+                if (ImGui::MenuItem(t.viewFlat, nullptr, flatView)) flatView = true;
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(t.menuCamera)) {
+                for (auto const& v : cameraViews())
+                    if (ImGui::MenuItem(v.label)) flatView = false, preview.setView(v.yaw, v.pitch);
+                ImGui::Separator();
+                if (ImGui::MenuItem(t.actResetView, chordOf(Action::ResetView).c_str())) flatView = false, preview.setView(-2.4f, 0.5f);
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             if (ImGui::MenuItem(t.axes, nullptr, &settings.axes)) saveSettings(settings);
             ImGui::EndMenu();
@@ -1825,10 +2271,13 @@ struct StudioApp::Impl {
         fonts::note(t.menuHelp);
         if (ImGui::BeginMenu(t.menuHelp)) {
             if (ImGui::MenuItem(t.manualTitle, "F1")) openManual();
-            ImGui::Separator();
-            for (auto const& c : manualChapters()) {
-                fonts::note(c.title);
-                if (ImGui::MenuItem(c.title)) openManual(c.id);
+            fonts::note(t.menuChapters);
+            if (ImGui::BeginMenu(t.menuChapters)) {
+                for (auto const& c : manualChapters()) {
+                    fonts::note(c.title);
+                    if (ImGui::MenuItem(c.title)) openManual(c.id);
+                }
+                ImGui::EndMenu();
             }
             ImGui::Separator();
             if (ImGui::MenuItem(t.updCheckMenu)) startUpdateCheck(true);
@@ -1855,48 +2304,118 @@ struct StudioApp::Impl {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ore::tooltip(t.liveApplyTip);
         }
 
-        // The modes, like tabs on the right.
-        float modesW = 0;
-        // Shown in this order; the numbers are setMode's.
-        static constexpr int order[] = {0, 1, 2, 5, 6, 3, 4};
-        char const* modes[] = {t.editView, t.modelMode, t.paintMode, t.lightMode, t.gameView, t.ctmMode, t.citMode};
-        for (char const* m : modes) modesW += ImGui::CalcTextSize(m).x + ore::s(28);
-        float const right = ImGui::GetWindowPos().x + width - ImGui::GetStyle().WindowPadding.x;
-        if (!message.empty() && ImGui::GetTime() - messageTime < 12) {
+        // The modes on the right, in three groups (a group's menu lists its modes): making the block
+        // (edit, model, paint), Java extras (connected textures, item icons, light), and the game's look.
+        struct ModeGroup {
+            char const*      name;
+            std::vector<int> modes; // setMode's numbers
+        };
+        ModeGroup const groups[] = {{t.modeGroupMake, {0, 1, 2}}, {t.modeGroupExtra, {5, 6, 3}}, {t.gameView, {4}}};
+        char const*     modes[]  = {t.editView, t.modelMode, t.paintMode, t.lightMode, t.gameView, t.ctmMode, t.citMode};
+        char const*     hints[]  = {nullptr, t.modelModeHint, t.paintModeHint, t.lightModeHint, t.gameViewHint, t.ctmModeHint, t.citModeHint};
+        int const       current  = modelMode ? 1 : paintMode ? 2 : lightMode ? 3 : gameView ? 4 : ctmMode ? 5 : citMode ? 6 : 0;
+        bool  tight = false; // a narrow window or big text: only the groups' names, closer together
+        auto  label = [&](ModeGroup const& g) { // the mode in use names its group
+            bool const in = std::find(g.modes.begin(), g.modes.end(), current) != g.modes.end();
+            if (g.modes.size() == 1 || tight) return std::string(g.name);
+            return in ? std::format("{} · {}", g.name, modes[current]) : std::string(g.name); // (an arrow is drawn after it)
+        };
+        float const right  = ImGui::GetWindowPos().x + width - ImGui::GetStyle().WindowPadding.x;
+        float       modesW = 0, groupPad = ore::s(28);
+        for (int pass = 0; pass < 2; ++pass) {
+            modesW = 0;
+            for (auto const& g : groups) {
+                std::string const l = label(g);
+                fonts::note(l);
+                modesW += ImGui::CalcTextSize(l.c_str()).x + groupPad + (g.modes.size() > 1 ? ore::s(14) : 0.f);
+            }
+            if (right - modesW >= ImGui::GetCursorScreenPos().x) break; // the menus on the left stay readable
+            tight = true, groupPad = ore::s(14);
+        }
+        if (messageShown()) {
             ImVec2 const at  = ImGui::GetCursorScreenPos();
             float const  x   = at.x + ore::s(16);
             float const  end = right - (pack ? modesW : 0) - ore::s(16);
             float const  y   = at.y + (ImGui::GetFrameHeight() - ImGui::GetTextLineHeight()) / 2;
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(messageError ? ore::color::Red : messageWarn ? ore::color::Yellow : ore::color::GreenEdge));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(messageColor()));
             if (end > x) ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), {x, y}, {end, y + ImGui::GetTextLineHeight()}, end, end, message.c_str(), nullptr, nullptr);
             ImGui::PopStyleColor();
+            float const wide = std::min(end, x + ImGui::CalcTextSize(message.c_str()).x);
+            if (end > x && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect({x, at.y}, {wide, at.y + ImGui::GetFrameHeight()})) {
+                ore::tooltip((message + "\n" + t.messageDismiss).c_str());
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) message.clear();
+            }
         }
         if (pack) {
             ImGui::SetCursorScreenPos({right - modesW, ImGui::GetCursorScreenPos().y});
             float const h  = ImGui::GetFrameHeight();
             auto*       dl = ImGui::GetWindowDrawList();
-            int const current = modelMode ? 1 : paintMode ? 2 : lightMode ? 3 : gameView ? 4 : ctmMode ? 5 : citMode ? 6 : 0;
-            for (int i : order) {
-                ImVec2 const at = ImGui::GetCursorScreenPos();
-                float const  w  = ImGui::CalcTextSize(modes[i]).x + ore::s(28);
-                bool const   on = i == current;
-                ImGui::PushID(i);
-                if (ImGui::InvisibleButton("##mode", {w, h}) && !on) setMode(i);
-                bool const hov = ImGui::IsItemHovered();
+            // One of these menus being open must not hide the groups beside it from the mouse (any other popup does).
+            bool const   menuUp = modeMenuOpen >= 0;
+            double const now    = ImGui::GetTime();
+            int          under  = -1;
+            for (size_t gi = 0; gi < std::size(groups); ++gi) {
+                auto const&       g   = groups[gi];
+                std::string const l   = label(g);
+                ImVec2 const      at  = ImGui::GetCursorScreenPos();
+                float const       arrow = g.modes.size() > 1 ? ore::s(14) : 0.f; // room for the menu's arrow
+                float const       w   = ImGui::CalcTextSize(l.c_str()).x + groupPad + arrow;
+                bool const        on  = std::find(g.modes.begin(), g.modes.end(), current) != g.modes.end();
+                std::string const pid = std::format("##modes{}", gi);
+                ImGui::PushID(int(gi));
+                bool const press = ImGui::InvisibleButton("##group", {w, h});
+                bool const hov   = ImGui::IsItemHovered(menuUp ? ImGuiHoveredFlags_AllowWhenBlockedByPopup : ImGuiHoveredFlags_None);
+                bool const click = press || (menuUp && hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left));
                 ImGui::PopID();
+                if (hov) under = int(gi);
+                if (g.modes.size() == 1) {
+                    if (click && !on) setMode(g.modes[0]);
+                    if (hov && hints[g.modes[0]]) ore::tooltip(hints[g.modes[0]]);
+                } else {
+                    // Opens when the mouse rests on it (at once while another group's menu is open), so a mode is one
+                    // click away; a click keeps it open. Not in the middle of a drag or of typing.
+                    bool const otherOpen = modeMenuOpen >= 0 && modeMenuOpen != int(gi);
+                    bool const rested    = hov && modeHover == int(gi) && now - modeHoverAt > 0.12 && !ImGui::IsAnyMouseDown() && !ImGui::IsAnyItemActive() &&
+                                        !ImGui::GetDragDropPayload();
+                    if (click) modeMenuWant = int(gi), modeMenuPinned = true;
+                    else if (modeMenuWant == int(gi) || (hov && otherOpen) || (rested && !menuUp)) {
+                        if (otherOpen) ImGui::ClosePopupToLevel(0, true);
+                        else if (modeMenuWant != int(gi)) modeMenuPinned = false;
+                        modeMenuWant = -1;
+                        ImGui::OpenPopup(pid.c_str());
+                        modeMenuLeftAt = now;
+                    }
+                    ImGui::SetNextWindowPos({at.x, at.y + h});
+                    if (ImGui::BeginPopup(pid.c_str())) {
+                        modeMenuOpen = int(gi);
+                        // Closes on Esc, and by itself once the mouse has left it (when only pointing at it opened it).
+                        ImVec2 const p0 = ImGui::GetWindowPos(), p1{p0.x + ImGui::GetWindowWidth(), p0.y + ImGui::GetWindowHeight()};
+                        float const  m0 = ore::s(8);
+                        if (hov || modeMenuPinned || ImGui::IsMouseHoveringRect({p0.x - m0, p0.y - m0}, {p1.x + m0, p1.y + m0}, false)) modeMenuLeftAt = now;
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || now - modeMenuLeftAt > 0.25) ImGui::CloseCurrentPopup(), modeHoverAt = now + 1e9;
+                        for (int m : g.modes) {
+                            fonts::note(modes[m]);
+                            if (ImGui::MenuItem(modes[m], nullptr, m == current) && m != current) setMode(m);
+                            if (hints[m] && ImGui::IsItemHovered()) ore::tooltip(hints[m]);
+                        }
+                        ImGui::EndPopup();
+                    } else if (modeMenuOpen == int(gi)) modeMenuOpen = -1;
+                }
+                bool const opened = modeMenuOpen == int(gi);
                 if (on) dl->AddRectFilled(at, {at.x + w, at.y + h}, ore::color::PanelLight);
-                else if (hov) dl->AddRectFilled(at, {at.x + w, at.y + h}, ore::color::rgb(0xFFFFFF, 18));
+                else if (hov || opened) dl->AddRectFilled(at, {at.x + w, at.y + h}, ore::color::rgb(0xFFFFFF, 18));
                 if (on) dl->AddRectFilled({at.x, at.y + h - ore::s(3)}, {at.x + w, at.y + h}, ore::color::GreenEdge);
-                ImVec2 const ts = ImGui::CalcTextSize(modes[i]);
-                dl->AddText({at.x + (w - ts.x) / 2, at.y + (h - ts.y) / 2}, on ? ore::color::Text : ore::color::TextDim, modes[i]);
-                if (i == 6 && hov) ore::tooltip(t.citModeHint);
-                if (i == 5 && hov) ore::tooltip(t.ctmModeHint);
-                if (i == 4 && hov) ore::tooltip(t.gameViewHint);
-                if (i == 3 && hov) ore::tooltip(t.lightModeHint);
-                if (i == 2 && hov) ore::tooltip(t.paintModeHint);
-                if (i == 1 && hov) ore::tooltip(t.modelModeHint);
+                ImVec2 const ts = ImGui::CalcTextSize(l.c_str());
+                ImU32 const  tc = on ? ore::color::Text : ore::color::TextDim;
+                float const  tx = at.x + (w - arrow - ts.x) / 2;
+                dl->AddText({tx, at.y + (h - ts.y) / 2}, tc, l.c_str());
+                if (arrow > 0) { // a small downward triangle: this opens a menu
+                    float const ax = tx + ts.x + ore::s(6), ay = at.y + h / 2, r = ore::s(3.5f);
+                    dl->AddTriangleFilled({ax, ay - r * 0.5f}, {ax + r * 2, ay - r * 0.5f}, {ax + r, ay + r * 0.7f}, tc);
+                }
                 ImGui::SameLine(0, 0);
             }
+            if (under != modeHover) modeHover = under, modeHoverAt = now; // (after Esc the same group waits for the mouse to come back)
         }
         ImGui::EndMenuBar();
     }
@@ -1936,7 +2455,9 @@ struct StudioApp::Impl {
 
     void shortcuts() {
         ImGuiIO& io = ImGui::GetIO();
-        if (io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
+        // (A mode menu that only opened because the mouse rests there does not take the keys, except Esc, which closes it.)
+        bool const passing = modeMenuOpen >= 0 && !modeMenuPinned && !ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (io.WantTextInput || (!passing && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))) return;
         bool const painterKeys = painter.isOpen() && (paintMode || area == Canvas || area == Paint || (area == Preview && tool == 2));
         if (painterKeys && io.KeyCtrl && editOwn) { // nothing painted to undo: the model's last change (a layer added, removed...)
             bool const z = ImGui::IsKeyPressed(ImGuiKey_Z), y = ImGui::IsKeyPressed(ImGuiKey_Y);
@@ -1953,6 +2474,13 @@ struct StudioApp::Impl {
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D) && selPart >= 0) addPart((*parts())[size_t(selPart)]);
             if (ImGui::IsKeyPressed(ImGuiKey_Delete) && selPart >= 0) deletePart();
             if (ImGui::IsKeyPressed(ImGuiKey_Escape)) selPart = -1;
+        }
+        // The block's settings: in their panel always, in the view and the lists when no part was changed.
+        if (!painterKeys && io.KeyCtrl && !lightMode && !ctmMode && !citMode &&
+            (area == Details || (!partKeys && area != Code) || (partKeys && area == Preview && partUndo.empty() && partRedo.empty()))) {
+            bool const z = ImGui::IsKeyPressed(ImGuiKey_Z), y = ImGui::IsKeyPressed(ImGuiKey_Y);
+            if (z && !io.KeyShift) stateStep(false);
+            else if (y || z) stateStep(true);
         }
         if (keymap.pressed(Action::NewPack)) startNewPack();
         if (keymap.pressed(Action::OpenFolder))
@@ -1982,7 +2510,7 @@ struct StudioApp::Impl {
                 if (tool == 2) closePainter();
                 tool = 0;
             }
-            if (keymap.pressed(Action::ToolPaint)) startPaintTool();
+            if (keymap.pressed(Action::ToolPaint)) modelMode ? setMode(2) : startPaintTool();
         }
         // Nudging the picked part by one step.
         if (!painterKeys && selPart >= 0 && showsEdited()) {
@@ -2088,6 +2616,10 @@ struct StudioApp::Impl {
         if (inThisPack) dl->AddCircleFilled({at.x + w - ore::s(7), at.y + h / 2}, ore::s(3.5f), ore::color::GreenEdge);
         if (inThisPack && ImGui::BeginPopupContextItem("##bctx")) {
             if (ImGui::MenuItem(T().openJsonMenu)) chooseBlock(b), openCode("assets/minecraft/blockstates/" + b + ".json");
+            if (ImGui::MenuItem(T().revealFile, nullptr, false, editable())) revealInExplorer(pack->folder / pathOf(stateFile(b)));
+            ImGui::Separator();
+            if (ImGui::MenuItem(T().takeOut, nullptr, false, editable())) takeOut(b);
+            if (ImGui::IsItemHovered()) ore::tooltip(T().takeOutHint);
             ImGui::EndPopup();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ore::tooltip(std::format("{}\n{}", name, b).c_str());
@@ -2181,6 +2713,7 @@ struct StudioApp::Impl {
                 if (ImGui::MenuItem(t.elEditThis)) startEditing(m);
                 if (ImGui::MenuItem(t.useInNewBlock, nullptr, false, editable())) startAddBlock(m);
                 if (ImGui::MenuItem(t.duplicate, "Ctrl+C/V", false, editable())) duplicate(2, m);
+                if (ImGui::MenuItem(t.renameMenu, nullptr, false, editable())) askRename(true, m);
                 if (ImGui::MenuItem(t.revealFile, nullptr, false, editable())) revealInExplorer(modelPath(m));
                 ImGui::Separator();
                 if (ImGui::MenuItem(t.deleteTexture, nullptr, false, editable())) deleteFile(modelPath(m), m);
@@ -2205,11 +2738,103 @@ struct StudioApp::Impl {
         ImGui::EndChild();
     }
 
+    // ---- the textures list: the shown block's pictures first, then the pack's by kind ----
+
+    enum TexGroup { TgBlock, TgItem, TgEntity, TgCtm, TgBedrock, TgOther, TgCount };
+    static int textureGroup(std::string const& n) {
+        if (n.starts_with("bedrock:")) return TgBedrock;
+        std::string_view p = n;
+        if (auto c = p.find(':'); c != std::string_view::npos) p.remove_prefix(c + 1);
+        if (p.starts_with("block/")) return TgBlock;
+        if (p.starts_with("item/")) return TgItem;
+        if (p.starts_with("entity/")) return TgEntity;
+        if (p.starts_with("optifine/")) return TgCtm;
+        return TgOther;
+    }
+    // The block a picture most likely belongs to, in words ("anvil_top" -> 鐵砧), or "".
+    std::map<std::string, std::string> texBlockNames;
+    std::string const& textureBlock(std::string const& name) {
+        auto [it, fresh] = texBlockNames.try_emplace(name);
+        if (!fresh) return it->second;
+        std::string leaf = name.substr(name.rfind('/') + 1);
+        for (char const* end : {"_n", "_s"}) // labPBR maps: their picture's block
+            if (leaf.size() > 2 && leaf.ends_with(end)) leaf.resize(leaf.size() - 2);
+        std::string best;
+        for (auto const& b : javaBlocks())
+            if (b.size() > best.size() && leaf.starts_with(b) && (leaf.size() == b.size() || leaf[b.size()] == '_')) best = b;
+        if (!best.empty()) it->second = displayName(best);
+        return it->second;
+    }
+    char const* texTag(std::string const& name) const {
+        auto& t = T();
+        if (name.ends_with("_n")) return t.texTagNormal;
+        if (name.ends_with("_s")) return t.texTagSpecular;
+        if (name.starts_with("bedrock:")) return t.texTagBedrock;
+        return nullptr;
+    }
+
+    void textureRow(std::string const name, char const* id) { // (a copy: a click can save a picture, which moves the lists)
+        auto&       t  = T();
+        float const th = ore::s(36);
+        ImGui::PushID(id);
+        ImGui::PushID(name.c_str());
+        ImVec2 const at = ImGui::GetCursorScreenPos();
+        float const  w  = ImGui::GetContentRegionAvail().x;
+        bool const clicked = ImGui::Selectable("##t", focusTexture == name, ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick, {w, th + ore::s(4)});
+        if (ImGui::BeginDragDropSource()) { // onto a face of the 3D view, or onto the canvas
+            ImGui::SetDragDropPayload("TS_TEX", name.c_str(), name.size() + 1);
+            auto const& e = store.get(name);
+            if (!e.image.empty()) image(&e.image, ore::s(32)), ImGui::SameLine();
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (clicked) {
+            focusTexture = name;
+            picked       = -1;
+            preview.setHighlight(-1);
+            if (paintMode) openPainter(name), focusRequests.clear();
+            else {
+                followPainter(name);
+                go(Details);
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) openPainter(name);
+            }
+        }
+        if (ImGui::IsItemHovered()) ore::tooltip(name.c_str());
+        if (ImGui::BeginPopupContextItem("##ctx")) {
+            textureMenu(name);
+            ImGui::EndPopup();
+        }
+        ImGui::SetCursorScreenPos({at.x + ore::s(2), at.y + ore::s(2)});
+        auto const& e = store.get(name);
+        image(e.image.empty() ? nullptr : &e.image, th);
+        // Two lines: the picture's name, then the block it is for and what kind of picture it is.
+        std::string const  leaf  = name.substr(name.rfind('/') + 1);
+        std::string const& block = textureBlock(name);
+        std::string        sub   = block;
+        if (char const* tag = texTag(name)) sub += (sub.empty() ? "" : " · ") + std::string(tag);
+        if (e.source == TextureStore::Game || e.source == TextureStore::Jar) sub += (sub.empty() ? "" : " · ") + std::string(t.texTagVanilla);
+        fonts::note(sub);
+        auto*       dl = ImGui::GetWindowDrawList();
+        float const x  = at.x + th + ore::s(10);
+        ImGui::PushClipRect({x, at.y}, {at.x + w, at.y + th + ore::s(4)}, true);
+        if (sub.empty()) dl->AddText({x, at.y + (th + ore::s(4) - ImGui::GetTextLineHeight()) / 2}, painter.name() == name ? ore::color::Yellow : ore::color::Text, leaf.c_str());
+        else {
+            dl->AddText({x, at.y + ore::s(2)}, painter.name() == name ? ore::color::Yellow : ore::color::Text, leaf.c_str());
+            dl->AddText({x, at.y + ore::s(20)}, ore::color::TextDim, sub.c_str());
+        }
+        ImGui::PopClipRect();
+        ImGui::SetCursorScreenPos({at.x, at.y + th + ore::s(6)});
+        ImGui::PopID();
+        ImGui::PopID();
+    }
+
     void texturesTab() {
         auto& t = T();
-        float const half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+        float       half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+        bool const  two  = std::max(ImGui::CalcTextSize(t.importTextures).x, ImGui::CalcTextSize(t.newTexture).x) + ore::s(16) <= half;
+        if (!two) half = ImGui::GetContentRegionAvail().x; // no room for both: one under the other
         if (ore::button("##import", t.importTextures, ore::Variant::Primary, {half, 0}, !editable())) importImages(pickPaths(window, Pick::Images));
-        ImGui::SameLine();
+        if (two) ImGui::SameLine();
         if (ore::button("##newTex", t.newTexture, ore::Variant::Secondary, {half, 0}, !editable())) {
             newTexOpen = true;
             std::snprintf(texName, sizeof(texName), "%s", "block/new_texture");
@@ -2217,57 +2842,52 @@ struct StudioApp::Impl {
         }
         ore::searchField("##texsearch", texSearch, sizeof(texSearch), t.search, ImGui::GetContentRegionAvail().x);
         ImGui::BeginChild("##texlist");
+        std::string const needle = texSearch;
+        auto matches = [&](std::string const& n) { return needle.empty() || containsNoCase(n, needle) || containsNoCase(textureBlock(n), needle); };
+        // The shown block's pictures (the pack's and the game's), in the order its faces use them.
+        std::vector<std::string> mine;
+        for (auto const& n : drawn.textures)
+            if (!n.empty() && std::find(mine.begin(), mine.end(), n) == mine.end() && matches(n)) mine.push_back(n);
+        if (!mine.empty() && !javaBlock.empty()) {
+            std::string const head = tr(t.texThisBlock, displayName(javaBlock), mine.size()) + "###texmine";
+            fonts::note(head);
+            ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+            if (ImGui::CollapsingHeader(head.c_str())) {
+                for (auto const& n : mine) textureRow(n, "mine");
+                ImGui::Spacing();
+            }
+        }
+        // The pack's own pictures by kind.
+        std::array<std::vector<std::string>, TgCount> groups; // copies: a click in the list can add to ownTextures
+        for (auto const& n : ownTextures)
+            if (matches(n)) groups[size_t(textureGroup(n))].push_back(n);
+        char const* titles[TgCount] = {t.texGroupBlock, t.texGroupItem, t.texGroupEntity, t.texGroupCtm, t.texGroupBedrock, t.texGroupOther};
         if (ownTextures.empty()) ore::textWrapped(t.noTextures, ore::color::TextDim);
-        float const th = ore::s(28);
-        pathTree(ownTextures, texSearch, [&](std::string const& name) {
-            ImGui::PushID(name.c_str());
-            ImVec2 const at = ImGui::GetCursorScreenPos();
-            float const  w  = ImGui::GetContentRegionAvail().x;
-            bool const clicked = ImGui::Selectable("##t", focusTexture == name, ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick, {w, th + ore::s(4)});
-            if (ImGui::BeginDragDropSource()) { // onto a face of the 3D view, or onto the canvas
-                ImGui::SetDragDropPayload("TS_TEX", name.c_str(), name.size() + 1);
-                auto const& e = store.get(name);
-                if (!e.image.empty()) image(&e.image, ore::s(32)), ImGui::SameLine();
-                ImGui::TextUnformatted(name.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (clicked) {
-                        focusTexture = name;
-                picked       = -1;
-                preview.setHighlight(-1);
-                if (paintMode) openPainter(name), focusRequests.clear();
-                else {
-                    followPainter(name);
-                    go(Details);
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) openPainter(name);
-                }
-            }
-            if (ImGui::BeginPopupContextItem("##ctx")) {
-                textureMenu(name);
-                ImGui::EndPopup();
-            }
-            ImGui::SetCursorScreenPos({at.x + ore::s(2), at.y + ore::s(2)});
-            auto const& e = store.get(name);
-            image(e.image.empty() ? nullptr : &e.image, th);
-            std::string const leaf = name.substr(name.rfind('/') + 1);
-            auto*             dl   = ImGui::GetWindowDrawList();
-            dl->AddText({at.x + th + ore::s(10), at.y + (th + ore::s(4) - ImGui::GetTextLineHeight()) / 2},
-                        painter.name() == name ? ore::color::Yellow : ore::color::Text, leaf.c_str());
-            ImGui::SetCursorScreenPos({at.x, at.y + th + ore::s(6)});
-            ImGui::PopID();
-        });
+        for (int g = 0; g < TgCount; ++g) {
+            if (groups[size_t(g)].empty()) continue;
+            std::string const head = std::format("{} ({})###texg{}", titles[g], groups[size_t(g)].size(), g);
+            fonts::note(head);
+            if (!needle.empty()) ImGui::SetNextItemOpen(true); // a search shows what it found
+            else ImGui::SetNextItemOpen(g == TgBlock, ImGuiCond_Once);
+            if (!ImGui::CollapsingHeader(head.c_str())) continue;
+            ImGuiListClipper clip; // packs hold thousands of pictures
+            clip.Begin(int(groups[size_t(g)].size()), ore::s(36) + ore::s(6));
+            while (clip.Step())
+                for (int k = clip.DisplayStart; k < clip.DisplayEnd; ++k) textureRow(groups[size_t(g)][size_t(k)], "own");
+        }
         filesGroup(2, texSearch);
         ImGui::EndChild();
     }
 
     void textureMenu(std::string const& name) {
         auto& t = T();
-        if (ImGui::MenuItem(t.paintThis, nullptr, false, !name.starts_with("bedrock:"))) openPainter(name);
+        if (ImGui::MenuItem(t.paintThis, nullptr, false, canPaint(name))) openPainter(name);
         std::string const meta = "assets/minecraft/textures/" + name + ".png.mcmeta";
         if (std::find(packFiles.begin(), packFiles.end(), meta) != packFiles.end() && ImGui::MenuItem(t.openMcmeta)) openCode(meta);
         if (ImGui::MenuItem(t.openExternal, nullptr, false, editable())) openExternal(name);
         if (ImGui::MenuItem(t.replaceTexture, nullptr, false, editable())) replaceTexture(name);
         if (ImGui::MenuItem(t.duplicate, "Ctrl+C/V", false, editable())) duplicate(1, name);
+        if (ImGui::MenuItem(t.renameMenu, nullptr, false, inPack(name) && !name.starts_with("bedrock:") && !name.starts_with("optifine/"))) askRename(false, name);
         if (ImGui::MenuItem(t.revealFile, nullptr, false, inPack(name))) revealInExplorer(texturePath(pack->folder, name));
         ImGui::Separator();
         if (ImGui::MenuItem(t.deleteTexture, nullptr, false, inPack(name))) deleteFile(texturePath(pack->folder, name), name);
@@ -2306,16 +2926,26 @@ struct StudioApp::Impl {
             used += itemW;
             ImGui::AlignTextToFramePadding();
             ore::text(label.c_str(), ore::color::TextDim);
+            std::string const says = stateWord(key), curSays = stateWord(cur);
+            auto const tip = [&] {
+                if (says.empty() || !ImGui::IsItemHovered()) return;
+                std::string const text = std::format("{}：{}", says, curSays.empty() ? cur : curSays);
+                fonts::note(text), ore::tooltip(text.c_str());
+            };
+            tip();
             ImGui::SameLine();
             ImGui::SetNextItemWidth(comboW);
             if (ImGui::BeginCombo(("##p_" + key).c_str(), cur.c_str())) {
-                for (auto const& v : values)
-                    if (ImGui::Selectable(v.c_str(), v == cur)) {
+                for (auto const& v : values) {
+                    std::string const word = stateWord(v), shown = word.empty() ? v : std::format("{}  {}", v, word);
+                    fonts::note(shown);
+                    if (ImGui::Selectable(shown.c_str(), v == cur)) {
                         jstate[key] = v;
                         viewDirty   = true;
                     }
+                }
                 ImGui::EndCombo();
-            }
+            } else tip();
         }
     }
 
@@ -2432,7 +3062,7 @@ struct StudioApp::Impl {
                 ore::tooltip(tip.c_str());
             }
             if (click) {
-                if (i == 3) startPaintTool();
+                if (i == 3) modelMode ? setMode(2) : startPaintTool(); // the parts layout has no canvas: painting has its own mode
                 else {
                     if (tool == 2) closePainter(); // leaving the paint tool ends painting (saved)
                     tool      = 0;
@@ -2494,11 +3124,14 @@ struct StudioApp::Impl {
         auto&       t   = T();
         ImVec2 const keep = ImGui::GetCursorScreenPos();
         float const pad = ore::s(8);
-        float       w   = ImGui::CalcTextSize(t.viewShape).x + ImGui::CalcTextSize(t.viewFlat).x + ImGui::CalcTextSize(t.camera).x + ore::s(34) * 3 + ore::s(2) + ore::s(8);
-        ImGui::SetCursorScreenPos({at.x + size.x - w - pad, at.y + pad});
+        float const camW = ImGui::CalcTextSize(t.camera).x + ore::s(34);
+        float const segW = ImGui::CalcTextSize(t.viewShape).x + ImGui::CalcTextSize(t.viewFlat).x + ore::s(34) * 2 + ore::s(2);
+        bool const  one  = segW + ore::s(8) + camW + pad * 2 <= size.x; // a narrow view: the camera on a line of its own
+        ImGui::SetCursorScreenPos({std::max(at.x + size.x - segW - (one ? camW + ore::s(8) : 0.f) - pad, at.x), at.y + pad});
         int flat = flatView ? 1 : 0;
         if (segmented("flat", {t.viewShape, t.viewFlat}, flat, ore::Variant::Secondary)) flatView = flat == 1;
-        ImGui::SameLine(0, ore::s(8));
+        if (one) ImGui::SameLine(0, ore::s(8));
+        else ImGui::SetCursorScreenPos({std::max(at.x + size.x - camW - pad, at.x), ImGui::GetItemRectMax().y + ore::s(4)});
         if (ore::button("##camMenu", t.camera, ore::Variant::Dark)) ImGui::OpenPopup("##cams");
         if (ImGui::BeginPopup("##cams")) {
             for (auto const& v : cameraViews())
@@ -2533,6 +3166,7 @@ struct StudioApp::Impl {
             return;
         }
         if (!editable()) return setMessage(t.needFolderPack, true);
+        if (stateBroken()) return;
         if (!bs) { // not in the pack yet: add it first
             std::string note;
             if (startBlock(pack->folder, src, store, javaBlock, note)) modelAfterOpen = model, selectAfterOpen = javaBlock, stateAfterOpen = jstate, reload();
@@ -2553,6 +3187,7 @@ struct StudioApp::Impl {
 
     // Animated pictures play in the 3D view as in the game (the one being painted shows the canvas's frame).
     std::map<std::string, Json> metaCache;
+    bool viewMoves = false;
     void animateView() {
         std::map<java::Image const*, int> frames;
         double const                      ticks = ImGui::GetTime() * 20.0;
@@ -2566,16 +3201,20 @@ struct StudioApp::Impl {
                 continue;
             }
             auto it = metaCache.find(name);
-            if (it == metaCache.end()) it = metaCache.emplace(name, readMeta(name)).first;
+            if (it == metaCache.end()) {
+                Json meta = readMeta(name);
+                if (meta.is_null() && game && store.get(name).source == TextureStore::Game) meta = game->animation(name); // the game's flipbooks
+                it = metaCache.emplace(name, std::move(meta)).first;
+            }
             Json const& m = it->second;
             if (!m.is_object() || !m.contains("animation") || !m["animation"].is_object()) continue;
             Json const& a  = m["animation"];
-            int const   ft = std::max(1, a.value("frametime", 1));
+            int const   ft = std::max(1, valueOr(a, "frametime", 1));
             std::vector<std::pair<int, int>> seq;
             if (a.contains("frames") && a["frames"].is_array())
                 for (auto const& e : a["frames"]) {
                     if (e.is_number_integer()) seq.push_back({e.get<int>(), ft});
-                    else if (e.is_object()) seq.push_back({e.value("index", 0), std::max(1, e.value("time", ft))});
+                    else if (e.is_object()) seq.push_back({valueOr(e, "index", 0), std::max(1, valueOr(e, "time", ft))});
                 }
             std::erase_if(seq, [&](auto const& f) { return f.first < 0 || f.first >= n; });
             if (seq.empty())
@@ -2591,6 +3230,7 @@ struct StudioApp::Impl {
                 at -= f.second;
             }
         }
+        viewMoves = !frames.empty();
         preview.setFrames(std::move(frames));
     }
 
@@ -2642,7 +3282,7 @@ struct StudioApp::Impl {
                     if (first) pickForPaint(hit.quad);
                     return;
                 }
-                if (name.empty() || name.starts_with("bedrock:")) return;
+                if (!canPaint(name)) return;
                 if (name != painter.name()) openPainter(name);
                 java::Image* img = painter.image();
                 int const    fh  = painter.frameHeight();
@@ -2706,7 +3346,9 @@ struct StudioApp::Impl {
         if (gameView && baking) overlay = t.baking;
         else if (drawn.quads.empty() && !javaBlock.empty() && !gameView && !bs) overlay = t.cannotStart;
         else if (javaBlock.empty() && modelPreview.empty()) overlay = t.pickBlock;
-        else if (drawn.quads.empty()) overlay = t.nothingVisible;
+        else if (gameView && gameAsIs && !javaBlock.empty())
+            overlay = java::blockSkipReason(javaBlock) ? t.gameKeepsShape : bsFrom == 1 ? t.gameNoRule : t.gameNotInPack;
+        else if (drawn.quads.empty() && drawn.missingModels.empty()) overlay = t.nothingVisible;
         if (overlay) {
             ImVec2 const ts = ImGui::CalcTextSize(overlay);
             dl->AddText({at.x + std::max(ore::s(8), (size.x - ts.x) / 2), at.y + ore::s(16)}, ore::color::TextDim, overlay);
@@ -2764,7 +3406,11 @@ struct StudioApp::Impl {
 
     // Opens a file of the pack ("assets/minecraft/models/block/x.json"); read-only text when it is not in the pack.
     void openCode(std::string const& path, std::optional<std::string> readOnlyText = std::nullopt) {
-        if (codeDirty() && path != codePath) saveCode();
+        if (codeDirty() && path == codePath) return go(Code); // open already, with changes
+        if (codeDirty() && !saveCode()) { // text with a mistake, or a file changed meanwhile: it stays
+            if (!codeErr.empty()) setMessage(tr(T().codeBroken, codePath), true);
+            return go(Code);
+        }
         std::optional<std::string> text = readOnlyText;
         codeReadOnly = readOnlyText.has_value() || !editable();
         if (!text && pack && pack->assets) text = pack->assets->read(path);
@@ -2782,16 +3428,49 @@ struct StudioApp::Impl {
         if (auto it = shapeModels.find(n); it != shapeModels.end()) return openCode(n, Json::parse(it->second, nullptr, false).dump(2));
         if (auto t = src.readModel(n)) openCode(n, *t);
     }
-    void saveCode() {
-        if (!codeDirty() || !pack || !codeErr.empty()) return;
-        if (!writeFile(pack->folder / fs::path(codePath), codeText)) return;
+    // The file open in the panel may have changed (parts moved in the view, another program): unchanged text follows
+    // it, changed text is kept and the panel says so.
+    bool   codeChanged = false, codeReread = false;
+    double codeCheckedAt = 0;
+    void   refreshCode() {
+        codeCheckedAt = ImGui::GetTime();
+        if (codePath.empty() || codeReadOnly || !editable()) return;
+        auto now = readFile(pack->folder / pathOf(codePath));
+        if (!now || *now == codeSavedText) {
+            codeChanged = false;
+            return;
+        }
+        if (codeDirty() && *now != codeText) {
+            codeChanged = true;
+            return;
+        }
+        codeText = codeSavedText = std::move(*now);
+        codeChanged = false;
+        codeReread  = true;
+        checkCode();
+    }
+    bool saveCode(bool over = false) {
+        if (!pack || !codeErr.empty()) return false;
+        if (!savePartsNow()) return false;
+        refreshCode();
+        if (!codeDirty()) return true;
+        if (codeChanged && !over) {
+            setMessage(tr(T().codeChangedMsg, codePath), true);
+            return false;
+        }
+        if (!writeFile(pack->folder / pathOf(codePath), codeText)) {
+            setMessage(failText(T().saveFailed), true);
+            return false;
+        }
         codeSavedText = codeText;
+        codeChanged   = false;
         watcher.rebase();
         setMessage(tr(T().codeSaved, codePath), false);
         State const keep = jstate;
         selectAfterOpen  = javaBlock;
         stateAfterOpen   = keep;
         reload();
+        return true;
     }
 
     static int growString(ImGuiInputTextCallbackData* d) {
@@ -2809,8 +3488,15 @@ struct StudioApp::Impl {
             ore::textWrapped(t.codeNone, ore::color::TextDim);
             return;
         }
+        if (ImGui::GetTime() - codeCheckedAt > 0.5) refreshCode();
         fonts::note(codePath);
         ore::text(codePath.c_str(), ore::color::TextDim);
+        if (codeChanged) {
+            ore::textWrapped(t.codeChangedHint, ore::color::Yellow);
+            if (ore::button("##cover", t.codeKeepMine, ore::Variant::Primary, {0, 0}, !codeErr.empty())) saveCode(true);
+            ImGui::SameLine();
+            if (ore::button("##cload", t.codeLoadNew, ore::Variant::Dark)) codeText = codeSavedText, refreshCode();
+        }
         if (codeReadOnly) ore::textWrapped(t.codeReadOnly, ore::color::Yellow);
         else {
             if (ore::button("##csave", t.codeSave, ore::Variant::Primary, {0, 0}, !codeDirty() || !codeErr.empty())) saveCode(); // broken JSON is not saved
@@ -2832,6 +3518,9 @@ struct StudioApp::Impl {
         ImGuiInputTextFlags flags = ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize;
         if (codeReadOnly) flags |= ImGuiInputTextFlags_ReadOnly;
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(ore::color::Inset));
+        if (std::exchange(codeReread, false)) // the field keeps its own copy while the cursor is in it
+            if (ImGuiID const id = ImGui::GetID("##code"); ImGui::GetActiveID() == id)
+                if (auto* st = ImGui::GetInputTextState(id)) st->ReloadUserBufAndKeepSelection();
         if (ImGui::InputTextMultiline("##code", codeText.data(), codeText.capacity() + 1, ImGui::GetContentRegionAvail(), flags, growString, &codeText)) checkCode();
         ImGui::PopStyleColor();
         if (!codeReadOnly && codeErr.empty() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S) && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) saveCode();
@@ -2863,7 +3552,7 @@ struct StudioApp::Impl {
             }
         }
         if (ImGui::BeginPopupContextItem("##fctx")) {
-            if (ImGui::MenuItem(t.revealFile, nullptr, false, editable())) revealInExplorer(pack->folder / fs::path(f));
+            if (ImGui::MenuItem(t.revealFile, nullptr, false, editable())) revealInExplorer(pack->folder / pathOf(f));
             ImGui::EndPopup();
         }
         ImGui::PopID();
@@ -2957,7 +3646,7 @@ struct StudioApp::Impl {
         if (on) packs.push_back({{"name", name}, {"on", true}});
         if (list.contains("packs") && list["packs"].is_array())
             for (auto const& p : list["packs"])
-                if (p.is_object() && p.value("name", std::string{}) != name) packs.push_back(p);
+                if (p.is_object() && valueOr(p, "name", std::string{}) != name) packs.push_back(p);
         list["packs"] = packs;
         std::error_code ec;
         fs::create_directories(listFile.parent_path(), ec);
@@ -3145,9 +3834,9 @@ struct StudioApp::Impl {
         int const         ei    = drawn.elements[size_t(quad)];
         std::string const model = normalName(pl.model);
         if (editName != model) {
-            savePartsNow();
+            if (!savePartsNow()) return;
             editName = model;
-            partUndo.clear(), partRedo.clear();
+            partUndo.clear(), partRedo.clear(), mergeSteps.clear();
             modelOverrides.clear();
             loadEditJson();
         }
@@ -3176,7 +3865,7 @@ struct StudioApp::Impl {
         float const        su  = 16.f / float(img.width), sv = 16.f / float(img.height > img.width ? img.width : img.height);
         auto round = [](float v) { return std::round(v * 1000.f) / 1000.f; };
         pushPartUndo();
-        painter.pushOther(); // Ctrl+Z on the canvas puts it back
+        painter.pushOther(partUndo.size()); // Ctrl+Z on the canvas puts it back
         face["uv"] = {round(uv[0] + float(dx) * su), round(uv[1] + float(dy) * sv), round(uv[2] + float(dx) * su), round(uv[3] + float(dy) * sv)};
         partsChanged();
         keepPick(quad);
@@ -3202,7 +3891,7 @@ struct StudioApp::Impl {
     // ---- model parts ----
 
     static std::array<float, 3> vec3(Json const& j, std::array<float, 3> def = {0, 0, 0}) {
-        if (!j.is_array() || j.size() != 3) return def;
+        if (!j.is_array() || j.size() != 3 || !j[0].is_number() || !j[1].is_number() || !j[2].is_number()) return def;
         return {j[0].get<float>(), j[1].get<float>(), j[2].get<float>()};
     }
     static Json arr3(std::array<float, 3> const& v) { return Json::array({v[0], v[1], v[2]}); }
@@ -3216,10 +3905,8 @@ struct StudioApp::Impl {
     void loadEditJson() {
         int from = 0;
         editJson = Json();
-        if (auto t = src.readModel(editName, &from)) {
-            auto j = Json::parse(*t, nullptr, false, true);
-            if (j.is_object()) editJson = std::move(j);
-        }
+        editText = editable() ? readFile(modelPath(editName)) : std::nullopt;
+        if (auto t = src.readModel(editName, &from)) editJson = parseModel(*t);
         editOwn = from == 1 && editable() && editJson.contains("elements");
         // The parts drawn come from the first model of the chain that has them.
         inheritedParts = Json::array();
@@ -3228,7 +3915,7 @@ struct StudioApp::Impl {
         while (!cur.empty() && seen.insert(cur).second) {
             auto t = src.readModel(cur);
             if (!t) break;
-            auto j = Json::parse(*t, nullptr, false, true);
+            auto j = parseModel(*t);
             if (!j.is_object()) break;
             if (j.contains("elements") && j["elements"].is_array()) {
                 inheritedParts = j["elements"];
@@ -3238,12 +3925,55 @@ struct StudioApp::Impl {
         }
     }
 
+    // Writes the edited model, unless another program changed its file since Studio read it: then that version is
+    // shown, and undo brings Studio's own back.
+    bool writeEdited(Json const& j) {
+        fs::path const file = modelPath(editName);
+        if (readFile(file) != editText) {
+            Json const mine = editOwn ? editJson : Json();
+            modelOverrides.erase(editName);
+            partUndo.clear(), partRedo.clear(), mergeSteps.clear();
+            partSaveAt = 0;
+            loadEditJson();
+            if (editOwn && mine.is_object()) partUndo.push_back(mine);
+            afterEditedReload();
+            setMessage(tr(T().changedOutsideModel, editName), false, true);
+            return false;
+        }
+        std::string text = j.dump(2);
+        if (!writeFile(file, text)) {
+            setMessage(failText(T().saveFailed), true);
+            return false;
+        }
+        editText = std::move(text);
+        watcher.rebase();
+        return true;
+    }
+    void afterEditedReload() {
+        if (auto* ps = parts(); !ps || selPart >= int(ps->size())) selPart = -1;
+        if (!hiddenLayers.empty() && editOwn) modelOverrides[editName] = shownJson().dump();
+        icons.clear(), viewDirty = true, relayer = true;
+        scheduleRebake();
+    }
+    // The pack was read again: the edited model follows its file. (Undo stays when nothing in it changed.)
+    void reloadEdited() {
+        if (editName.empty() || !editable()) return;
+        if (readFile(modelPath(editName)) == editText) {
+            if (!editOwn) loadEditJson(); // (its parent's parts may have changed)
+            return;
+        }
+        partUndo.clear(), partRedo.clear(), mergeSteps.clear();
+        modelOverrides.erase(editName);
+        loadEditJson();
+        afterEditedReload();
+    }
+
     void startEditing(std::string const& name) {
         ctmPaintFor.clear();
-        savePartsNow();
+        if (!savePartsNow()) return;
         editName = normalName(name);
         selPart  = -1;
-        partUndo.clear(), partRedo.clear();
+        partUndo.clear(), partRedo.clear(), mergeSteps.clear();
         modelOverrides.clear();
         loadEditJson();
         modelPreview = editName;
@@ -3265,7 +3995,7 @@ struct StudioApp::Impl {
             while (!cur.empty() && seen.insert(cur).second) {
                 auto t = src.readModel(cur);
                 if (!t) break;
-                auto j = Json::parse(*t, nullptr, false, true);
+                auto j = parseModel(*t);
                 if (!j.is_object()) break;
                 if (j.contains("elements")) {
                     own["elements"] = j["elements"];
@@ -3280,8 +4010,7 @@ struct StudioApp::Impl {
             if (!tex.contains(k)) tex[k] = v;
         own["textures"] = tex;
         if (!own.contains("elements")) own["elements"] = Json::array();
-        writeFile(modelPath(editName), own.dump(2));
-        watcher.rebase();
+        if (!writeEdited(own)) return;
         if (std::find(packModels.begin(), packModels.end(), editName) == packModels.end()) {
             packModels.push_back(editName);
             std::sort(packModels.begin(), packModels.end());
@@ -3326,12 +4055,53 @@ struct StudioApp::Impl {
         partSaveAt               = ImGui::GetTime() + 0.6;
     }
     void pushPartUndo() {
+        if (partUndo.size() >= 100) {
+            partUndo.erase(partUndo.begin());
+            for (auto& s : mergeSteps) --s.step;
+        }
         partUndo.push_back(editJson);
-        if (partUndo.size() > 100) partUndo.erase(partUndo.begin());
         partRedo.clear();
+        std::erase_if(mergeSteps, [&](MergeStep const& s) { return s.step == 0 || s.step >= partUndo.size(); });
     }
+    // A merge also changed the picture below: undone and redone with its step (numbered by its place in partUndo).
+    struct MergeStep {
+        size_t      step = 0;
+        std::string tex;
+        java::Image before, after;
+    };
+    std::vector<MergeStep> mergeSteps;
+    void mergePictures(size_t step, bool again) {
+        for (auto const& s : mergeSteps) {
+            if (s.step != step) continue;
+            java::Image* img = store.edit(s.tex);
+            auto const & from = again ? s.before : s.after, &to = again ? s.after : s.before;
+            if (!img || img->pixels.size() != from.pixels.size() || to.pixels.size() != from.pixels.size()) continue;
+            for (size_t i = 0; i < from.pixels.size(); ++i) // only the merged pixels, and not those painted over since
+                if (from.pixels[i] != to.pixels[i] && img->pixels[i] == from.pixels[i]) img->pixels[i] = to.pixels[i];
+            if (writeFile(texturePath(pack->folder, s.tex), java::encodePng(*img))) watcher.rebase();
+            preview.refresh(img);
+            icons.clear();
+        }
+    }
+    // A step the canvas's undo comes to (see Painter::pushOther): is it still the parts' last one?
+    bool otherStep(bool again, size_t step) {
+        if (again ? partRedo.empty() || partUndo.size() + 1 != step : partUndo.empty() || partUndo.size() != step) return false;
+        again ? redoParts() : undoParts();
+        return true;
+    }
+    // Parts changed back or forth under the picked face: its layers are read again, and a canvas that showed one
+    // of them stays with them.
+    void layersAfterUndo() {
+        if (!layerCtx || editName != layerCtx->model) return;
+        layerFollow = painter.isOpen() && std::any_of(layerStack.begin(), layerStack.end(), [&](Layer const& l) { return l.tex == painter.name(); });
+        keepPick(picked);
+        relayer = true;
+    }
+    bool layerFollow = false;
     void undoParts() {
         if (partUndo.empty()) return;
+        mergePictures(partUndo.size(), false);
+        layersAfterUndo();
         partRedo.push_back(editJson);
         editJson = std::move(partUndo.back());
         partUndo.pop_back();
@@ -3341,6 +4111,8 @@ struct StudioApp::Impl {
     }
     void redoParts() {
         if (partRedo.empty()) return;
+        mergePictures(partUndo.size() + 1, true);
+        layersAfterUndo();
         partUndo.push_back(editJson);
         editJson = std::move(partRedo.back());
         partRedo.pop_back();
@@ -3368,18 +4140,24 @@ struct StudioApp::Impl {
         }
         if (wrote) std::sort(ownTextures.begin(), ownTextures.end()), watcher.rebase();
     }
-    void savePartsNow() {
-        if (partSaveAt <= 0 || editName.empty() || !editOwn) return;
-        partSaveAt = 0;
-        if (writeFile(modelPath(editName), editJson.dump(2))) {
-            watcher.rebase();
+    // False: they are not in the file (the message says why) and are still here to be saved.
+    bool savePartsNow() {
+        if (partSaveAt <= 0 || editName.empty() || !editOwn) return true;
+        double const again = ImGui::GetTime() + 3; // (tried again a moment later, not every frame)
+        partSaveAt         = 0;
+        partSaveFailed     = false;
+        if (writeEdited(editJson)) {
             if (hiddenLayers.empty()) modelOverrides.erase(editName);
             else modelOverrides[editName] = shownJson().dump();
             icons.clear();
             setMessage(tr(T().elSaved, editName), false);
             scheduleRebake();
+            return true;
         }
+        if (messageError) partSaveAt = again, partSaveFailed = true; // (else the file was changed by another program: said and handled there)
+        return false;
     }
+    bool partSaveFailed = false;
 
     // Every opaque pixel of the picture becomes a block of the given thickness, rows merged into runs.
     static Json extrudedElements(java::Image const& img, std::string const& var, float depth) {
@@ -3426,11 +4204,27 @@ struct StudioApp::Impl {
         setMessage(tr(T().extruded, els.size()), false);
     }
 
+    // A picture of the game's own ("bedrock:...") for a model: Java models cannot name it, so the pack gets
+    // a copy under block/. A different picture already there is kept, and the copy takes another name.
+    std::string javaCopy(std::string const& name) {
+        java::Image const& img = store.get(name).image;
+        if (img.empty()) return {};
+        std::string const base = "block/" + resourceName(name.substr(name.rfind('/') + 1));
+        std::string       out  = base;
+        for (int n = 2;; out = std::format("{}_{}", base, n++)) {
+            auto const data = readFile(texturePath(pack->folder, out));
+            if (!data) break;
+            if (auto const old = java::decodePng(*data); old && old->width == img.width && old->pixels == img.pixels) return out;
+        }
+        return writeFile(texturePath(pack->folder, out), java::encodePng(img)) ? out : std::string{};
+    }
+
     // Gives one face of the model its own copy of the picture (the others keep the shared one).
     // With use: that face shows the given picture instead (a picture dropped on it).
     void splitFace(int quad, std::string const& use = {}) {
         if (quad < 0 || size_t(quad) >= drawn.quads.size()) return;
         int const dir = drawn.quads[size_t(quad)].dir;
+        if (stateBroken()) return;
         if (!bs) { // not in the pack yet: add it, then split once it is shown again
             std::string note;
             if (startBlock(pack->folder, src, store, javaBlock, note)) splitDir = dir, splitTex = use, selectAfterOpen = javaBlock, stateAfterOpen = jstate, reload();
@@ -3440,9 +4234,9 @@ struct StudioApp::Impl {
         Placement const   pl  = drawn.placed[size_t(drawn.placements[size_t(quad)])];
         std::string const old = drawn.textures[size_t(quad)];
         int const         ei  = drawn.elements[size_t(quad)];
-        savePartsNow();
+        if (!savePartsNow()) return;
         editName = normalName(pl.model);
-        partUndo.clear(), partRedo.clear();
+        partUndo.clear(), partRedo.clear(), mergeSteps.clear();
         modelOverrides.clear();
         loadEditJson();
         if (!editOwn) makeEditable();
@@ -3460,6 +4254,7 @@ struct StudioApp::Impl {
         // A new picture next to the model: block/<model>_<face> (or the one dropped on it).
         std::string leaf = editName.substr(editName.find('/') + 1);
         std::string name = use.empty() ? "block/" + leaf + "_" + key : use;
+        if (name.starts_with("bedrock:") && (name = javaCopy(name)).empty()) return setMessage(T().exportFailed, true);
         if (use.empty()) {
             for (int n = 2; !store.get(name).image.empty() || fs::exists(texturePath(pack->folder, name)); ++n) name = std::format("block/{}_{}{}", leaf, key, n);
             java::Image const& img = store.get(old).image;
@@ -3470,7 +4265,8 @@ struct StudioApp::Impl {
         if (!editJson.contains("textures") || !editJson["textures"].is_object()) editJson["textures"] = Json::object();
         editJson["textures"][var]     = name.find(':') == std::string::npos ? "minecraft:" + name : name;
         el["faces"][key]["texture"]   = "#" + var;
-        if (writeFile(modelPath(editName), editJson.dump(2))) watcher.rebase();
+        if (!writeEdited(editJson)) return;
+        partSaveAt = 0;
         setMessage(tr(use.empty() ? T().splitDone : T().texDropped, name), false);
         paintAfterOpen  = name;
         selectAfterOpen = javaBlock;
@@ -3539,9 +4335,9 @@ struct StudioApp::Impl {
         Placement const pl   = drawn.placed[size_t(drawn.placements[size_t(quad)])];
         std::string const nm = normalName(pl.model);
         if (nm != editName) {
-            savePartsNow();
+            if (!savePartsNow()) return;
             editName = nm;
-            partUndo.clear(), partRedo.clear();
+            partUndo.clear(), partRedo.clear(), mergeSteps.clear();
             loadEditJson();
         }
         partPlace = pl;
@@ -3868,7 +4664,9 @@ struct StudioApp::Impl {
                         std::string const axisName(1, "xyz"[h.d.m]);
                         Json              rot = gizmoStart.contains("rotation") && gizmoStart["rotation"].is_object() ? gizmoStart["rotation"] : Json::object();
                         float             a0  = rot.value("axis", axisName) == axisName ? rot.value("angle", 0.f) : 0.f;
-                        float const       ang = std::clamp(std::round((a0 + delta * h.d.ms) / 22.5f) * 22.5f, -45.f, 45.f);
+                        // In steps of 22.5 from -45 to 45; a turn already beyond that keeps its room, and one not moved stays as it is.
+                        float const       most = std::max(45.f, std::abs(a0));
+                        float const       ang  = std::abs(delta) < 6 ? a0 : std::clamp(std::round((a0 + delta * h.d.ms) / 22.5f) * 22.5f, -most, most);
                         if (!rot.contains("origin")) rot["origin"] = arr3({(nf[0] + nt[0]) / 2, (nf[1] + nt[1]) / 2, (nf[2] + nt[2]) / 2});
                         rot["axis"]  = axisName;
                         rot["angle"] = ang;
@@ -3992,6 +4790,7 @@ struct StudioApp::Impl {
     void flatFaces(ImVec2 size) {
         auto& t = T();
         if (viewDirty) rebuildView(), restorePick();
+        animateView();
         ImVec2 const at = ImGui::GetCursorScreenPos();
         ImGui::SetNextItemAllowOverlap();
         ImGui::InvisibleButton("##flat", size);
@@ -4092,8 +4891,9 @@ struct StudioApp::Impl {
                     c[v]           = {p0.x + f.x * sc, p0.y + f.y * sc};
                 }
                 uint32_t const tint = q.tint == 0xFFFFFF ? 0xFFFFFFFF : (0xFF000000u | ((q.tint & 0xFF) << 16) | (q.tint & 0xFF00) | ((q.tint >> 16) & 0xFF));
-                dl->AddImageQuad(preview.texture(q.tex), c[0], c[1], c[2], c[3], {q.uv[0], q.uv[1] * vs}, {q.uv[2], q.uv[3] * vs},
-                                 {q.uv[4], q.uv[5] * vs}, {q.uv[6], q.uv[7] * vs}, tint);
+                float const    f0   = float(preview.frameOf(q.tex)); // an animated picture's frame
+                dl->AddImageQuad(preview.texture(q.tex), c[0], c[1], c[2], c[3], {q.uv[0], (q.uv[1] + f0) * vs}, {q.uv[2], (q.uv[3] + f0) * vs},
+                                 {q.uv[4], (q.uv[5] + f0) * vs}, {q.uv[6], (q.uv[7] + f0) * vs}, tint);
                 if (int(i) == picked) std::copy(c, c + 4, pickedAt), hasPicked = true;
                 Shown sh{i, {}};
                 std::copy(c, c + 4, sh.c);
@@ -4136,7 +4936,7 @@ struct StudioApp::Impl {
                         if (first) pickForPaint(int(i));
                         return;
                     }
-                    if (name.empty() || name.starts_with("bedrock:")) return;
+                    if (!canPaint(name)) return;
                     if (name != painter.name()) openPainter(name);
                     // Where in the picture: by the triangle of the face the mouse is in.
                     Quad const& q   = drawn.quads[i];
@@ -4338,7 +5138,9 @@ struct StudioApp::Impl {
             Json        rot   = e.contains("rotation") && e["rotation"].is_object() ? e["rotation"] : Json{{"origin", {8, 8, 8}}, {"axis", "y"}, {"angle", 0}};
             int         axis  = rot.value("axis", std::string{"y"}) == "x" ? 0 : rot.value("axis", std::string{"y"}) == "z" ? 2 : 1;
             float const angle = rot.value("angle", 0.f);
-            int         ai    = int(std::lround(angle / 22.5f)) + 2;
+            int const   near22 = int(std::lround(angle / 22.5f));
+            int         ai    = std::abs(angle - float(near22) * 22.5f) < 0.01f && std::abs(near22) <= 2 ? near22 + 2 : -1; // (-1: an angle of its own)
+            float       turnBy = angle;
             bool        rch   = false;
             ImGui::AlignTextToFramePadding();
             ore::text(t.elAxis, ore::color::TextDim);
@@ -4347,7 +5149,11 @@ struct StudioApp::Impl {
             ImGui::AlignTextToFramePadding();
             ore::text(t.elAngle, ore::color::TextDim);
             ImGui::SameLine(ore::s(92));
-            if (segmented("angle", {"-45", "-22.5", "0", "22.5", "45"}, ai)) rch = true;
+            if (segmented("angle", {"-45", "-22.5", "0", "22.5", "45"}, ai)) turnBy = float(ai - 2) * 22.5f, rch = true;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ore::s(92) - ImGui::GetStyle().WindowPadding.x);
+            ImGui::SetNextItemWidth(ore::s(150));
+            if (ImGui::InputFloat("##anyangle", &turnBy, 1.f, 5.f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue)) turnBy = std::clamp(turnBy, -180.f, 180.f), rch = true;
+            if (ImGui::IsItemHovered()) ore::tooltip(t.anyAngleHint);
             auto  o      = vec3(rot.value("origin", Json()), {8, 8, 8});
             float vo[3]  = {o[0], o[1], o[2]};
             if (drag3(t.elOrigin, vo)) rch = true;
@@ -4355,11 +5161,12 @@ struct StudioApp::Impl {
             if (ImGui::Checkbox(t.elRescale, &rescale)) rch = true;
             if (rch) {
                 if (!ImGui::IsMouseDragging(ImGuiMouseButton_Left)) pushPartUndo();
-                if (ai == 2 && !rescale && vo[0] == 8 && vo[1] == 8 && vo[2] == 8) e.erase("rotation");
-                else {
-                    Json r = {{"origin", arr3(vo)}, {"axis", std::string(1, "xyz"[axis])}, {"angle", (ai - 2) * 22.5f}};
-                    if (rescale) r["rescale"] = true;
-                    e["rotation"] = r;
+                if (turnBy == 0 && !rescale && vo[0] == 8 && vo[1] == 8 && vo[2] == 8) e.erase("rotation");
+                else { // only what was changed: other keys, and an angle between the steps, stay
+                    rot["origin"] = arr3(vo), rot["axis"] = std::string(1, "xyz"[axis]), rot["angle"] = turnBy;
+                    if (rescale) rot["rescale"] = true;
+                    else rot.erase("rescale");
+                    e["rotation"] = rot;
                 }
                 partsChanged();
             }
@@ -4480,8 +5287,8 @@ struct StudioApp::Impl {
             ImGui::SameLine(ore::s(150));
             ImGui::SetNextItemWidth(-1);
             if (ImGui::BeginCombo("##v", value.c_str())) {
-                for (auto const& n : ownTextures)
-                    if (ImGui::Selectable(n.c_str(), "minecraft:" + n == value || n == value)) {
+                for (auto const& n : ownTextures) // (a Java model cannot name the game's own pictures)
+                    if (!n.starts_with("bedrock:") && ImGui::Selectable(n.c_str(), "minecraft:" + n == value || n == value)) {
                         pushPartUndo();
                         tex[k] = "minecraft:" + n;
                         partsChanged();
@@ -4495,7 +5302,8 @@ struct StudioApp::Impl {
             std::string k;
             for (int i = keys.size(); i < 100; ++i)
                 if (!merged.textures.contains(k = "tex" + std::to_string(i))) break;
-            tex[k] = ownTextures.empty() ? std::string("minecraft:block/stone") : "minecraft:" + ownTextures.front();
+            auto const own = std::find_if(ownTextures.begin(), ownTextures.end(), [](std::string const& n) { return !n.starts_with("bedrock:"); });
+            tex[k] = own == ownTextures.end() ? std::string("minecraft:block/stone") : "minecraft:" + *own;
             partsChanged();
         }
     }
@@ -4507,6 +5315,8 @@ struct StudioApp::Impl {
         st.ChildBorderSize       = 1.f;
         st.DockingSeparatorSize  = std::max(3.f, 4 * scale);
         st.TabBarBorderSize      = 2.f;
+        // No x on the tabs: names keep their room, and a click on one never closes it. The bar's own x closes the one shown.
+        st.TabCloseButtonMinWidthSelected = st.TabCloseButtonMinWidthUnselected = FLT_MAX;
         auto set = [&](ImGuiCol c, ImU32 v) { st.Colors[c] = ImGui::ColorConvertU32ToFloat4(v); };
         set(ImGuiCol_Border, ore::color::rgb(0x5A5B5C));
         set(ImGuiCol_Separator, ore::color::rgb(0x111112));
@@ -4534,7 +5344,7 @@ struct StudioApp::Impl {
     char const* panelName(int p) const {
         auto& t = T();
         char const* names[] = {t.tabBlocks, t.tabModels, t.tabTextures, t.preview, t.viewCanvas, t.tabDetails,
-                               t.paintTab,  t.tabCheck,  t.panelElements, t.panelFiles, t.panelCode};
+                               t.paintTab,  t.tabCheck,  t.panelElements, t.panelFiles, t.panelCode, t.panelGame};
         return p >= 0 && p < PanelCount ? names[p] : "";
     }
     std::string panelTitle(int p) {
@@ -4542,19 +5352,22 @@ struct StudioApp::Impl {
         std::string name;
         switch (p) {
         case Blocks: name = t.tabBlocks; break;
-        case Models: name = std::format("{} ({})", t.tabModels, packModels.size()); break;
-        case Textures: name = std::format("{} ({})", t.tabTextures, ownTextures.size()); break;
+        case Models: name = t.tabModels; break; // (how many: beside the groups in the list)
+        case Textures: name = t.tabTextures; break;
         case Preview: name = t.preview; break;
         case Canvas: name = painter.isOpen() ? std::format("{} · {}", t.viewCanvas, painter.name()) : std::string(t.viewCanvas); break;
         case Details: name = t.tabDetails; break;
         case Paint: name = painter.isOpen() && painter.dirty() ? std::format("{} *", t.paintTab) : std::string(t.paintTab); break;
         case Elements: name = partSaveAt > 0 ? std::format("{} *", t.panelElements) : std::string(t.panelElements); break;
         case Files: name = t.panelFiles; break;
+        case Game:
+            name = gameReport && !gameReport->problems.empty() && !settings.liveGame.empty()
+                     ? std::format("{} ({})", t.panelGame, gameReport->problems.size() + gameReport->dropped)
+                     : std::string(t.panelGame);
+            break;
         case Code: name = codePath.empty() ? std::string(t.panelCode) : std::format("{} · {}{}", t.panelCode, codePath.substr(codePath.rfind('/') + 1), codeDirty() ? " *" : ""); break;
         default:
-            name = baked && !(baked->result.problems.empty() && baked->missingTextures.empty())
-                     ? std::format("{} ({})", t.tabCheck, baked->result.problems.size() + baked->missingTextures.size())
-                     : std::string(t.tabCheck);
+            name = t.tabCheck; // (how many: in the status bar, a narrow tab cuts it off)
         }
         fonts::note(name);
         return name + panelId(p);
@@ -4573,7 +5386,7 @@ struct StudioApp::Impl {
         ImGui::DockBuilderDockWindow(panelId(Preview), centre);
         ImGui::DockBuilderDockWindow(panelId(Canvas), canvas);
         ImGui::DockBuilderDockWindow(panelId(Code), canvas);
-        for (int p : {Details, Elements, Paint, Check}) ImGui::DockBuilderDockWindow(panelId(p), right);
+        for (int p : {Details, Elements, Paint, Check, Game}) ImGui::DockBuilderDockWindow(panelId(p), right);
         ImGui::DockBuilderFinish(dock);
         focusRequests = {Blocks, Details};
     }
@@ -4607,8 +5420,8 @@ struct StudioApp::Impl {
         ImGuiID       left   = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.20f, nullptr, &centre);
         ImGuiID const right  = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.20f, nullptr, &centre);
         ImGuiID const pics   = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.50f, nullptr, &left);
-        ImGuiID       bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.36f, nullptr, &centre);
-        ImGuiID const layers = ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.50f, nullptr, &bottom);
+        ImGuiID       bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.42f, nullptr, &centre);
+        ImGuiID const layers = ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Right, 0.34f, nullptr, &bottom); // colours 2 : layers 1
         ImGui::DockBuilderDockWindow(kPmIds[3], left);
         ImGui::DockBuilderDockWindow(kPmIds[1], pics);
         ImGui::DockBuilderDockWindow(kPmCanvas, centre);
@@ -4626,7 +5439,7 @@ struct StudioApp::Impl {
         switch (i) {
         case 0:
             painter.toolPanel(save, ext, Painter::PartHeader | Painter::PartTools | Painter::PartActions | Painter::PartKeys);
-            if (painter.isOpen() && !pmFramesWanted()) {
+            if (painter.isOpen() && !pmFramesWanted() && !painter.name().starts_with("bedrock:")) { // (no .mcmeta for the game's own)
                 ImGui::Spacing();
                 if (ore::button("##mkanim", t.pmMakeAnim, ore::Variant::Dark)) pmFramesOn = true, pmFocusFrames = true;
             }
@@ -4751,12 +5564,15 @@ struct StudioApp::Impl {
             int const    first = dl->VtxBuffer.Size;
             ImVec2 const sz    = ImGui::CalcTextSize(label.c_str());
             ImVec2 const c{at.x + w / 2, at.y + h / 2};
-            dl->AddText({c.x - sz.x / 2, c.y - sz.y / 2}, ore::color::Text, label.c_str());
+            // Written to the right of its middle, then turned round it: the letters left of the strip would be left out.
+            dl->PushClipRectFullScreen();
+            dl->AddText({c.x, c.y - sz.y / 2}, ore::color::Text, label.c_str());
             for (int i = first; i < dl->VtxBuffer.Size; ++i) {
                 ImVec2&      p = dl->VtxBuffer[i].pos;
-                ImVec2 const d{p.x - c.x, p.y - c.y};
+                ImVec2 const d{p.x - c.x - sz.x / 2, p.y - c.y};
                 p = {c.x - d.y, c.y + d.x};
             }
+            dl->PopClipRect();
         }
         return hit;
     }
@@ -5035,6 +5851,10 @@ struct StudioApp::Impl {
 #include "CtmMode.inc"
     // ---- item icons mode ----
 #include "CitMode.inc"
+    // ---- what the linked game sends back ----
+#include "GamePanel.inc"
+
+#include "WebDialog.inc"
 
     // ---- light mode: shader maps (labPBR "_n" normal, "_s" specular) and the lit view ----
 
@@ -5257,10 +6077,10 @@ struct StudioApp::Impl {
              it.increment(ec)) {
             if (ec) break;
             if (!it->is_regular_file(ec)) continue;
-            std::string const file = it->path().filename().string();
+            std::string const file = u8(it->path().filename());
             if (!file.ends_with("_n.png") && !file.ends_with("_s.png")) continue;
             // assets/minecraft/textures/<name>.png
-            std::string const rel = it->path().lexically_relative(dirs.front()).generic_string();
+            std::string const rel = u8(it->path().lexically_relative(dirs.front()));
             auto const        at  = rel.find("assets/minecraft/textures/");
             if (at == std::string::npos) continue;
             std::string const name = rel.substr(at + 26, rel.size() - at - 26 - 4);
@@ -5466,6 +6286,12 @@ struct StudioApp::Impl {
         ImGui::PopTextWrapPos();
     }
 
+    // Behind another tab? Such a panel is made without a close button, whose room its name then has.
+    static bool behindTab(char const* name) {
+        ImGuiWindow const* w = ImGui::FindWindowByName(name);
+        return w && w->DockIsActive && !w->DockTabIsVisible;
+    }
+
     void panels() {
         if (paintMode) return paintPanels();
         if (modelMode) return modelPanels();
@@ -5480,13 +6306,13 @@ struct StudioApp::Impl {
             if (p == Files) continue;                         // its files are in the blocks, models and textures lists
             if (inDrawer(p) && settings.drawerShut) continue; // the drawer is closed: its space goes to the others
             // Panels newer than a saved layout join a neighbour the first time.
-            if (p == Files || p == Code)
-                if (ImGuiWindow* nb = ImGui::FindWindowByName(panelId(p == Files ? Blocks : Preview)); nb && nb->DockId)
+            if (p == Files || p == Code || p == Game)
+                if (ImGuiWindow* nb = ImGui::FindWindowByName(panelId(p == Files ? Blocks : p == Game ? Check : Preview)); nb && nb->DockId)
                     ImGui::SetNextWindowDockID(nb->DockId, ImGuiCond_FirstUseEver);
             bool             open  = true;
             ImGuiWindowFlags flags = p == Preview || p == Canvas ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0;
             // The 3D view is the heart of the editor: it can move anywhere but not be closed.
-            bool const       shown = ImGui::Begin(panelTitle(p).c_str(), p == Preview ? nullptr : &open, flags);
+            bool const       shown = ImGui::Begin(panelTitle(p).c_str(), p == Preview || behindTab(panelTitle(p).c_str()) ? nullptr : &open, flags);
             if (shown) {
                 if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) area = p;
                 // Work starts (a click in the view or a panel beside it): the lists make room.
@@ -5519,6 +6345,7 @@ struct StudioApp::Impl {
                 case Elements: elementsPanel(); break;
                 case Files: break; // (its files are in the lists)
                 case Code: codePanel(); break;
+                case Game: gamePane(); break;
                 default: checkPane();
                 }
             }
@@ -5815,16 +6642,27 @@ struct StudioApp::Impl {
         return changed;
     }
 
+    // Blocks the game gives its own shape, whatever a pack says (null: the others).
+    static char const* keptShapeNote(std::string const& b) {
+        if (auto const why = java::blockSkipReason(b)) return why->starts_with("drawn") ? T().keepsDrawn : T().keepsNeighbours;
+        return b.ends_with("_stairs") ? T().keepsStairs : nullptr;
+    }
+
     void stateEditor() {
         auto& t = T();
         ImGui::Spacing();
         ore::text(t.blockstateTitle, ore::color::Text, fonts::bold());
         ImGui::SameLine();
-        ore::text(bsFrom == 1 ? t.srcPack : bsFrom == 2 ? t.srcJava : "", ore::color::TextDim);
+        ore::text(bsFrom == 1 ? t.srcPack : bsFrom ? t.srcJava : "", ore::color::TextDim);
         if (bsFrom == 1) {
             ImGui::SameLine();
             if (ImGui::SmallButton("{ } JSON##bs")) openCode("assets/minecraft/blockstates/" + javaBlock + ".json");
             if (ImGui::IsItemHovered()) ore::tooltip(t.openJsonTip);
+        }
+        if (bsBroken) {
+            ore::textWrapped(tr(t.stateBroken, javaBlock).c_str(), ore::color::Yellow);
+            if (ore::button("##fixState", t.openStateJson, ore::Variant::Primary)) openCode(stateFile(javaBlock));
+            return;
         }
         if (bsFrom != 1) {
             if (!drawn.placed.empty()) { // Studio's shape (or the game's model): its JSON, to read
@@ -5832,25 +6670,24 @@ struct StudioApp::Impl {
                 if (ImGui::SmallButton("{ } JSON##shape")) openModelJson(drawn.placed.front().model);
                 if (ImGui::IsItemHovered()) ore::tooltip(t.openJsonTip);
             }
-            if (bsFrom != 2) ore::textWrapped(t.srcNone, ore::color::TextDim);
+            if (bsFrom != 2) ore::textWrapped(bsFrom == 3 ? t.srcModels : t.srcNone, ore::color::TextDim);
             if (ore::button("##addToPack", t.addToPack, ore::Variant::Primary, {0, 0}, !editable())) {
                 std::string note;
                 if (!vanilla && writeShapeBlock()) {
                     setMessage(tr(t.addedToPack, displayName(javaBlock)), false);
-                    selectAfterOpen = javaBlock;
-                    State const keep = jstate;
+                    selectAfterOpen = javaBlock, stateAfterOpen = jstate; // (the same state stays on view)
                     reload();
-                    jstate = keep;
                 } else if (startBlock(pack->folder, src, store, javaBlock, note)) {
                     setMessage(tr(t.addedToPack, displayName(javaBlock)), false);
-                    selectAfterOpen = javaBlock;
-                    State const keep = jstate;
+                    selectAfterOpen = javaBlock, stateAfterOpen = jstate; // (the same state stays on view)
                     reload();
-                    jstate = keep;
                 } else setMessage(t.cannotStart, true);
             }
             return;
         }
+        if (ore::button("##undoState", t.undo, ore::Variant::Dark, {0, 0}, stateUndo.empty() || stateUndo.back().block != javaBlock)) return stateStep(false);
+        ImGui::SameLine();
+        if (ore::button("##redoState", t.redo, ore::Variant::Dark, {0, 0}, stateRedo.empty() || stateRedo.back().block != javaBlock)) return stateStep(true);
         bool changed = false;
         if (!bs->multipart) {
             int const v = bs->variantFor(jstate);
@@ -5965,6 +6802,7 @@ struct StudioApp::Impl {
         ore::text(javaBlock.c_str(), ore::color::TextDim);
         ore::text(tr(t.bedrockName, bedrockNameOf(javaBlock)).c_str(), ore::color::TextDim);
         ImGui::EndGroup();
+        if (char const* note = keptShapeNote(javaBlock)) ore::textWrapped(note, ore::color::Yellow);
         // The picked face.
         if (picked >= 0 && size_t(picked) < drawn.textures.size()) {
             Quad const&  q      = drawn.quads[size_t(picked)];
@@ -5985,30 +6823,7 @@ struct StudioApp::Impl {
         if (!gameView) stateEditor();
     }
 
-    void checkPane() {
-        auto& t = T();
-        if (!baked) {
-            ore::textWrapped(t.baking, ore::color::TextDim);
-            return;
-        }
-        auto const& res = baked->result;
-        std::set<std::string> blocksBaked;
-        for (auto const& r : baked->rules) blocksBaked.insert(r.value("block", std::string{}));
-        ore::textWrapped(tr(t.summary, res.ruleCount, blocksBaked.size(), res.textures.size()).c_str());
-        ImGui::Spacing();
-        ore::text(std::format("{} ({})", t.problems, res.problems.size()).c_str(), res.problems.empty() ? ore::color::Text : ore::color::Yellow,
-                  fonts::bold());
-        if (res.problems.empty()) ore::text(t.noProblems, ore::color::TextDim);
-        for (auto const& p : res.problems) ore::textWrapped(("• " + p).c_str(), ore::color::TextDim);
-        ImGui::Spacing();
-        ore::text(std::format("{} ({})", t.missingTextures, baked->missingTextures.size()).c_str(), ore::color::Text, fonts::bold());
-        for (auto const& n : baked->missingTextures)
-            if (ImGui::SmallButton(n.c_str())) focusTexture = n, go(Details);
-        if (!baked->fromGame.empty()) {
-            ImGui::Spacing();
-            ore::text(tr(t.fromGameCount, baked->fromGame.size()).c_str(), ore::color::TextDim);
-        }
-    }
+#include "CheckPane.inc"
 
     void statusBar() {
         auto&       t = T();
@@ -6018,6 +6833,8 @@ struct StudioApp::Impl {
         if (editable() && settings.autoReload) s += std::string("  ·  ") + t.autoReloadOn;
         if (liveActive()) s += "  ·  " + tr(t.liveOn, u8(settings.liveGame.parent_path().parent_path().filename()));
         fonts::note(s);
+        std::string const probs = baked && pack && problemCount() ? tr(t.statusProblems, problemCount()) : std::string{};
+        fonts::note(probs);
         std::string v = game ? std::string(t.gameTextures) : std::string(t.noGameTextures);
         if (vanilla) v += "  ·  " + tr(t.vanillaJar, u8(vanillaJar.filename()));
         fonts::note(v);
@@ -6026,10 +6843,20 @@ struct StudioApp::Impl {
         float const  lineH  = ImGui::GetTextLineHeight();
         ImVec2 const at     = ImGui::GetCursorScreenPos();
         float const  winR   = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - pad;
-        float const  leftEnd = winR - rightW - ore::s(24);
+        float const  probsW = probs.empty() ? 0.f : ImGui::CalcTextSize(probs.c_str()).x + ore::s(24);
+        float const  leftEnd = winR - rightW - probsW - ore::s(24);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ore::color::TextDim));
         ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, {leftEnd, at.y + lineH}, leftEnd, leftEnd, s.c_str(), nullptr, nullptr);
         ImGui::PopStyleColor();
+        if (!probs.empty()) {
+            ImGui::SetCursorScreenPos({winR - rightW - probsW, at.y});
+            ore::text(probs.c_str(), ore::color::Yellow);
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsItemClicked()) {
+                if (ctmMode || citMode || lightMode) setMode(0);
+                go(Check);
+            }
+        }
         ImGui::SetCursorScreenPos({winR - rightW, at.y});
         ore::text(v.c_str(), game ? ore::color::TextDim : ore::color::Yellow);
         if (ImGui::IsItemHovered()) {
@@ -6048,6 +6875,9 @@ struct StudioApp::Impl {
 
     bool beginDialog(char const* id, bool& open, float width, bool keepCentered = false) {
         if (open && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+        ImGuiViewport const* vp   = ImGui::GetMainViewport();
+        float const          room = vp->Size.y - ore::s(16); // a small window or a big scale: the dialog scrolls inside, its buttons stay reachable
+        ImGui::SetNextWindowSizeConstraints({0, 0}, {std::max(ore::s(200), vp->Size.x - ore::s(16)), room});
         ImGui::SetNextWindowSize({ore::s(width), 0});
         // keepCentered: a dialog that changes height (the update one) stays in the middle instead of growing off the bottom
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), keepCentered ? ImGuiCond_Always : ImGuiCond_Appearing, {0.5f, 0.5f});
@@ -6057,19 +6887,61 @@ struct StudioApp::Impl {
             ImGui::EndPopup();
             return false;
         }
+        if (ImGui::IsWindowAppearing()) dialogSince = ImGui::GetTime();
+        // One that grew past the lower edge (more choices, another block) moves up by just that much.
+        ImVec2 const pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+        float const  low = vp->Pos.y + vp->Size.y - ore::s(8);
+        if (pos.y + size.y > low) ImGui::SetWindowPos({pos.x, std::max(vp->Pos.y + ore::s(8), low - size.y)});
+        // What went wrong is said here: the message line at the top lies under the dialog's shade.
+        if ((messageError || messageWarn) && messageShown() && messageTime >= dialogSince) {
+            ore::textWrapped(message.c_str(), messageColor());
+            ImGui::Separator();
+        }
         return true;
     }
+    double dialogSince = 0;
 
     void closeDialog() {
         auto& t = T();
-        if (!beginDialog("##close", closeAsked, 420)) return;
-        ore::textWrapped(t.saveAsk);
+        bool asked = closeAsked || openAsked;
+        if (!beginDialog("##close", asked, 460)) return;
+        ore::textWrapped(openAsked ? t.saveAskOpen : t.saveAsk);
+        for (auto const& u : unsaved()) {
+            fonts::note(u);
+            ore::textWrapped(("· " + u).c_str(), ore::color::TextDim);
+        }
         ImGui::Spacing();
-        if (ore::button("##save", t.save, ore::Variant::Primary)) savePainter(), quitNow = true, closeAsked = false;
+        bool const save = ore::button("##save", t.save, ore::Variant::Primary);
         ImGui::SameLine();
-        if (ore::button("##nosave", t.dontSave, ore::Variant::Destructive)) quitNow = true, closeAsked = false;
+        bool const drop = ore::button("##nosave", t.dontSave, ore::Variant::Destructive);
         ImGui::SameLine();
-        if (ore::button("##cancelClose", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape)) closeAsked = false;
+        bool const stay = ore::button("##cancelClose", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (drop || (save && saveUnsaved())) { // (what cannot be saved keeps everything open)
+            if (openAsked) pendingOpen = *openAsked;
+            else quitNow = true;
+        }
+        if (save || drop || stay) closeAsked = false, openAsked.reset();
+        ImGui::EndPopup();
+    }
+
+    // PNG files named like pictures the pack has.
+    bool                     importAsk = false;
+    std::vector<fs::path>    importFiles;
+    std::vector<std::string> importNames;
+    void importDialog() {
+        auto& t = T();
+        if (!beginDialog("##importask", importAsk, 520)) return;
+        ore::textWrapped(tr(t.importAsk, importNames.size()).c_str());
+        for (size_t i = 0; i < importNames.size() && i < 8; ++i) ore::textWrapped(("· " + importNames[i]).c_str(), ore::color::TextDim);
+        if (importNames.size() > 8) ore::text(std::format("… +{}", importNames.size() - 8).c_str(), ore::color::TextDim);
+        ImGui::Spacing();
+        bool const both = ore::button("##both", t.importBoth, ore::Variant::Primary);
+        ImGui::SameLine();
+        bool const over = ore::button("##over", t.importOver, ore::Variant::Destructive);
+        ImGui::SameLine();
+        bool const stay = ore::button("##cancelImport", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (both || over) importNow(importFiles, both);
+        if (both || over || stay) importAsk = false, importFiles.clear();
         ImGui::EndPopup();
     }
 
@@ -6112,8 +6984,7 @@ struct StudioApp::Impl {
     }
 
     void restartForUpdate() {
-        if (painter.isOpen() && painter.dirty()) savePainter();
-        savePartsNow();
+        if (!savePartsNow() || !saveUnsaved()) return;
         if (update::restart()) quitNow = true;
         else setMessage(T().updRestartFailed, true);
     }
@@ -6137,13 +7008,11 @@ struct StudioApp::Impl {
             if (updAvail->prerelease) ore::text(t.updPreNote, ore::color::Yellow);
             ImGui::Spacing();
             ore::text(t.updNotes, ore::color::TextDim);
-            fonts::note(updAvail->notes);
             // the notes give way first when the window is short, so the buttons stay on screen
             float const notesH = std::clamp(ImGui::GetMainViewport()->WorkSize.y - ore::s(400), ore::s(60), ore::s(220));
             ImGui::BeginChild("##updNotes", {0, notesH}, ImGuiChildFlags_Borders);
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextUnformatted(updAvail->notes.empty() ? "-" : updAvail->notes.c_str());
-            ImGui::PopTextWrapPos();
+            if (updAvail->notes.empty()) ImGui::TextUnformatted("-");
+            else drawMarkdown(updAvail->notes, ImGui::GetContentRegionAvail().x - ore::s(4));
             ImGui::EndChild();
             ImGui::Spacing();
             if (phase == 1) {
@@ -6216,17 +7085,23 @@ struct StudioApp::Impl {
         std::string const where  = u8(target);
         fonts::note(where);
         ore::textWrapped(where.c_str());
+        std::error_code ec;
+        bool const      there  = newName[0] && fs::exists(target, ec);
+        bool const      isPack = there && (fs::exists(target / "manifest.json", ec) || fs::exists(target / "assets", ec));
+        if (there) ore::textWrapped(isPack ? t.newPackExists : t.newPackFolderExists, ore::color::Yellow);
         if (ore::button("##where", t.change, ore::Variant::Dark))
             if (auto d = pickPath(window, Pick::Folder)) {
                 settings.newPackDir = *d;
                 saveSettings(settings);
             }
         ImGui::Spacing();
-        if (ore::button("##create", t.create, ore::Variant::Primary, {0, 0}, !newName[0]) || (newName[0] && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
+        if (isPack) { // opening it is a choice of its own, not what "create" does
+            if (ore::button("##openthere", t.newPackOpen, ore::Variant::Secondary)) newPackOpen = false, open(target);
+        } else if (ore::button("##create", t.create, ore::Variant::Primary, {0, 0}, !newName[0]) || (newName[0] && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) {
             if (createPack(target, newName, newDescription)) {
                 newPackOpen = false;
                 open(target);
-            } else setMessage(t.createFailed, true);
+            } else setMessage(failText(t.createFailed), true);
         }
         ImGui::SameLine();
         if (ore::button("##cancel", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape)) newPackOpen = false;
@@ -6247,13 +7122,14 @@ struct StudioApp::Impl {
         ImGui::Spacing();
         std::string name = texName;
         if (name.find('/') == std::string::npos) name = "block/" + name;
-        if (ore::button("##mk", t.create, ore::Variant::Primary, {0, 0}, name.size() < 7) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+        if (ore::button("##mk", t.create, ore::Variant::Primary, {0, 0}, name.size() < 7) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
             std::string clean;
             for (size_t i = 0, start = 0; i <= name.size(); ++i)
                 if (i == name.size() || name[i] == '/') {
                     clean += (clean.empty() ? "" : "/") + resourceName(name.substr(start, i - start));
                     start = i + 1;
                 }
+            clean = freeName(clean, [&](std::string const& n) { return inPack(n); }); // never a blank one over a picture
             java::Image img;
             img.width = img.height = texSize;
             img.pixels.assign(size_t(texSize) * size_t(texSize), 0);
@@ -6270,6 +7146,18 @@ struct StudioApp::Impl {
         if (ore::button("##cn", t.cancel) || ImGui::IsKeyPressed(ImGuiKey_Escape)) newTexOpen = false;
         ImGui::EndPopup();
     }
+
+    // Does the game draw this block with a shape of its own (a door, a bed, a torch)?
+    bool ownShape(std::string const& b) {
+        if (b != ownShapeOf) {
+            auto const& all = statesOf(b).all;
+            ownShapeOf      = b;
+            ownShapeIs      = shapeOf(b, all.empty() ? State{} : all.front()).has_value();
+        }
+        return ownShapeIs;
+    }
+    std::string ownShapeOf;
+    bool        ownShapeIs = false;
 
     void addBlockDialog() {
         auto& t = T();
@@ -6314,6 +7202,9 @@ struct StudioApp::Impl {
             ore::text(displayName(addJava).c_str(), ore::color::Text, fonts::bold());
             ore::text(tr(t.bedrockName, bedrockNameOf(addJava)).c_str(), ore::color::TextDim);
             if (hasBlockstate(*pack->assets, addJava)) ore::textWrapped(t.overwriteWarn, ore::color::Yellow);
+            if (char const* note = keptShapeNote(addJava)) ore::textWrapped(note, ore::color::Yellow);
+            else if (addKind == 0 && !addCustom && addShape != Shape::Cross && ownShape(addJava))
+                ore::textWrapped(t.addBecomesCube, ore::color::Yellow); // (a door, a bed, a torch...)
         }
         ore::text(t.kindQuestion, ore::color::TextDim);
         if (segmented("kind", {t.kindBlock, t.kindFlat}, addKind)) {
@@ -6347,6 +7238,7 @@ struct StudioApp::Impl {
         } else {
             auto const info = shapeInfo(addShape);
             addSlots.resize(info.slots.size());
+            if (ownTextures.empty()) ore::textWrapped(t.addNoTextures, ore::color::Yellow);
             std::map<std::string, char const*> const slotNames = {{"all", t.slotAll},     {"end", t.slotEnd},     {"side", t.slotSide},  {"top", t.slotTop},
                                                                   {"bottom", t.slotBottom}, {"front", t.slotFront}, {"cross", t.slotCross}};
             for (size_t i = 0; i < info.slots.size(); ++i) {
@@ -6366,7 +7258,7 @@ struct StudioApp::Impl {
                 ImGui::SameLine();
                 if (ore::button("##imp", t.importImage, ore::Variant::Dark)) {
                     std::vector<std::string> failed;
-                    auto made = importTextures(pack->folder, pickPaths(window, Pick::Images), false, failed);
+                    auto made = importTextures(pack->folder, pickPaths(window, Pick::Images), false, failed, true); // (never over a picture the pack has)
                     if (!made.empty()) {
                         addSlots[i] = made.front();
                         for (auto const& n : made) {
@@ -6570,6 +7462,9 @@ struct StudioApp::Impl {
             d.recent     = settings.recent;
             d.newPackDir = settings.newPackDir;
             d.lang       = settings.lang;
+            d.swatches   = settings.swatches; // the packs' kept colours and the linked game are not preferences
+            d.liveGame   = settings.liveGame;
+            d.window     = settings.window, d.windowMax = settings.windowMax;
             sources      = d.useJava != settings.useJava || d.bedrockFolder != settings.bedrockFolder;
             settings     = d;
             changed      = true;
@@ -6609,7 +7504,8 @@ void StudioApp::init(HWND window, ID3D11Device* device, ID3D11DeviceContext* con
 
 void StudioApp::shutdown() {
     m->savePartsNow();
-    if (m->baking) m->pending.wait();
+    m->dropBake();
+    m->oldBakes.clear(); // (waits for them)
     m->preview.shutdown();
 }
 
@@ -6631,10 +7527,11 @@ void StudioApp::beforeFrame() {
         m->rebakeAt = 0;
         m->startBake();
     }
-    if (m->watcher.takeChange() && m->pack && !m->baking) {
+    if (!m->baking && m->watcher.takeChange() && m->pack) { // (a change during a bake waits for its end, it is not forgotten)
         m->performOpen(m->pack->path);
         m->setMessage(T().reloaded, false);
     }
+    m->gameTick(); // between frames: it can let go of a picture the last frame drew
 }
 
 float StudioApp::uiScale() const { return m->settings.uiScale; }
@@ -6665,6 +7562,7 @@ void StudioApp::showTab(std::string const& tab) {
     if (tab == "textures") m->show(Impl::Textures);
     else if (tab == "models") m->show(Impl::Models);
     else if (tab == "check") m->show(Impl::Check);
+    else if (tab == "ingame") m->show(Impl::Game);
     else if (tab == "reset") m->layoutReset = true;
     else if (tab == "hide-left") m->settings.panels[0] = m->settings.panels[1] = m->settings.panels[2] = false;
     else if (tab == "game") m->gameView = true, m->viewDirty = true;
@@ -6678,19 +7576,21 @@ void StudioApp::showTab(std::string const& tab) {
 
 void StudioApp::openDialog(std::string const& name) {
     if (name == "live") m->liveOpen = true;
+    else if (name == "web") m->startWebExport();
+    else if (name == "game-shot") m->takeGameShot();
     else if (name.starts_with("code:")) m->openCode(name.substr(5));
     else if (name.starts_with("model-json:")) m->openModelJson(name.substr(11));
     else if (name == "files") m->show(Impl::Textures);
     else if (name.starts_with("dump-texture:")) { // dump-texture:<game path>|<out.png>
         auto const bar = name.find('|');
         if (m->game && bar != std::string::npos)
-            if (auto img = m->game->image(name.substr(13, bar - 13))) writeFile(fs::path(name.substr(bar + 1)), java::encodePng(*img));
+            if (auto img = m->game->image(name.substr(13, bar - 13))) writeFile(pathOf(name.substr(bar + 1)), java::encodePng(*img));
     } else if (name.starts_with("list-textures:")) { // the game's picture paths
-        std::ofstream out(fs::path(name.substr(14)));
+        std::ofstream out(pathOf(name.substr(14)));
         if (m->game)
             for (auto const& pth : m->game->paths()) out << pth << std::endl;
     } else if (name.starts_with("list-noshape:")) { // every block drawn as a plain cube, for finding missing shapes
-        std::ofstream out(fs::path(name.substr(13)));
+        std::ofstream out(pathOf(name.substr(13)));
         for (auto const& b : javaBlocks()) {
             State st;
             for (auto const& [k, v] : statesOf(b).props) st[k] = v.front();
@@ -6780,6 +7680,10 @@ void StudioApp::openDialog(std::string const& name) {
         }
     }
     else if (name == "newpack") m->startNewPack();
+    else if (name.starts_with("export:")) m->exportPackTo(pathOf(name.substr(7)));
+    else if (name.starts_with("rename-texture:")) m->askRename(false, name.substr(15));
+    else if (name.starts_with("rename-model:")) m->askRename(true, name.substr(13));
+    else if (name.starts_with("take-out:")) m->takeOut(name.substr(9));
     else if (name.starts_with("paint:")) m->openPainter(name.substr(6));
     else if (name.starts_with("canvas:")) m->openPainter(name.substr(7));
     else if (name.starts_with("model:")) m->modelPreview = name.substr(6), m->javaBlock.clear(), m->viewDirty = true;
@@ -6815,15 +7719,24 @@ bool StudioApp::addBlockForTest(std::string const& javaBlock, std::string const&
         m->addCustom = false;
         m->addShape  = Shape::All;
         m->addSlots  = {texture};
+        // "front:a,b,c", "column:a,b", "ends:a,b,c": the other shapes, a texture for each slot
+        for (auto const& [word, shape] : {std::pair{"front:", Shape::Orientable}, {"column:", Shape::Column}, {"ends:", Shape::BottomTop}})
+            if (texture.starts_with(word)) {
+                m->addShape = shape, m->addSlots.clear();
+                std::stringstream names(texture.substr(std::strlen(word)));
+                for (std::string n; std::getline(names, n, ',');) m->addSlots.push_back(n);
+            }
     }
     m->finishAddBlock();
     return true;
 }
 
-bool StudioApp::busy() const { return m->baking || m->pendingOpen.has_value(); }
+bool StudioApp::busy() const { return m->baking || m->pendingOpen.has_value() || m->webJob != nullptr; }
 
 void StudioApp::importPbr(fs::path const& dir) { m->pbrImportFrom(dir); }
 
+// Every vanilla block as the preview draws it, in every state: "<how> <block> <faces> <missing> <Bedrock name>"
+// for the default state, then what is missing in any state (a picture's name, or a model's).
 bool StudioApp::scanVanilla(fs::path const& out) {
     auto& a = *m;
     std::vector<std::string> blocks;
@@ -6831,16 +7744,39 @@ bool StudioApp::scanVanilla(fs::path const& out) {
     std::sort(blocks.begin(), blocks.end());
     std::string text;
     for (auto const& b : blocks) {
-        State const s = statesOf(b).defaults;
-        Drawn       d;
         std::string kind;
-        int         from = 0;
-        if (auto t = a.src.readBlockstate(b, &from); t && Blockstate::parse(*t)) kind = from == 1 ? "pack" : "java", d = drawPlacements(a.src, a.store, Blockstate::parse(*t)->placementsFor(s), b, s);
-        else if (auto shape = a.shapeOf(b, s)) kind = "shape", d = drawPlacements(a.src, a.store, shape->placements, b, s);
-        else kind = "cube", d = drawBedrockCube(a.game.get(), a.store, b);
-        int missing = 0;
-        for (auto const& q : d.quads) missing += !q.tex || q.tex->empty();
-        text += std::format("{} {} {} {} {}\n", kind, b, d.quads.size(), missing + int(d.missingModels.size()), bedrockNameOf(b));
+        auto        draw = [&](State const& s) {
+            int from = 0;
+            if (auto t = a.src.readBlockstate(b, &from); t && Blockstate::parse(*t)) {
+                kind = from == 1 ? "pack" : from == 2 ? "java" : "models";
+                return a.drawBlockstate(*Blockstate::parse(*t), from, b, s);
+            }
+            if (auto shape = a.shapeOf(b, s)) {
+                kind = "shape";
+                return drawPlacements(a.src, a.store, shape->placements, b, s);
+            }
+            kind = "cube";
+            return drawBedrockCube(a.game.get(), a.store, b);
+        };
+        std::set<std::string> lost;
+        auto                  missing = [&](Drawn const& d) {
+            int n = int(d.missingModels.size());
+            for (auto const& name : d.missingModels) lost.insert("model:" + name);
+            for (size_t i = 0; i < d.quads.size(); ++i)
+                if (!d.quads[i].tex || d.quads[i].tex->empty()) ++n, lost.insert(d.textures[i].empty() ? "(none)" : d.textures[i]);
+            return n;
+        };
+        size_t states = 0, bad = 0, empty = 0;
+        for (auto const& s : statesOf(b).all) {
+            Drawn const d = draw(s);
+            ++states, bad += missing(d) > 0, empty += d.quads.empty();
+        }
+        Drawn const d = draw(statesOf(b).defaults); // last: `kind` is the default state's
+        text += std::format("{} {} {} {} {}", kind, b, d.quads.size(), missing(d), bedrockNameOf(b));
+        if (bad) text += std::format(" | {} of {} states miss a picture:", bad, states);
+        for (auto const& n : lost) text += " " + n;
+        if (empty) text += std::format(" | {} of {} states draw nothing", empty, states);
+        text += "\n";
     }
     return writeFile(out, text);
 }
@@ -6848,7 +7784,24 @@ bool StudioApp::scanVanilla(fs::path const& out) {
 bool StudioApp::exportTo(fs::path const& out) {
     if (!m->editable()) return false;
     size_t files = 0;
-    return exportMcpack(m->pack->folder, out, m->pack->title, files);
+    std::vector<std::string> unreadable;
+    return exportMcpack(m->pack->folder, out, m->pack->title, files, unreadable);
+}
+
+bool StudioApp::exportWeb(fs::path const& out, std::string const& blocks, bool flatVanilla) {
+    if (!m->pack || !m->baked) return false;
+    WebOptions options;
+    options.flatVanilla = flatVanilla;
+    for (size_t i = 0; i < blocks.size();) {
+        size_t const comma = std::min(blocks.find(',', i), blocks.size());
+        options.blocks.insert(blocks.substr(i, comma - i));
+        i = comma + 1;
+    }
+    auto const page = buildWebPage(m->webSource(), options);
+    if (!page || (!page->blocks && !page->items) || !writeFile(out, page->html)) return false;
+    tessera::ui::log::info("web page: {} bytes, {} blocks, {} looks, {} items, {} pictures, {} of the game's", page->html.size(), page->blocks, page->looks,
+                           page->items, page->pictures, page->vanilla.size());
+    return true;
 }
 
 void StudioApp::frame(float width, float height) {
@@ -6874,7 +7827,7 @@ void StudioApp::frame(float width, float height) {
     } else {
         // Every panel docks here: tabs drag to rearrange, split or float, edges drag to resize.
         ImGuiID const dock  = ImGui::GetID("##dock");
-        ImGuiID const pdock = ImGui::GetID("##dockPaint3"); // 3: colours and layers under the canvas
+        ImGuiID const pdock = ImGui::GetID("##dockPaint4"); // 4: colours 2 : layers 1 under the canvas
         ImGuiID const mdock = ImGui::GetID("##dockModel2");
         ImGuiID const ldock = ImGui::GetID("##dockLight");
         ImGuiID const cdock = ImGui::GetID("##dockCtm");
@@ -6913,7 +7866,10 @@ void StudioApp::frame(float width, float height) {
         for (ImGuiID d : {dock, pdock, mdock, ldock, cdock, idock})
             if (d != active && ImGui::DockBuilderGetNode(d)) ImGui::SetCursorPos(at), ImGui::DockSpace(d, size, ImGuiDockNodeFlags_KeepAliveOnly);
         ImGui::SetCursorPos(at);
+        // Narrow edges on the tabs: five names beside each other keep their letters in a small window.
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {ore::s(4), ImGui::GetStyle().FramePadding.y});
         ImGui::DockSpace(active, size, ImGuiDockNodeFlags_None);
+        ImGui::PopStyleVar();
         if (rstrip > 0) m->pmStrip(bodyH);
     }
     // Pictures changed by painting are uploaded again before the next frame.
@@ -6931,7 +7887,11 @@ void StudioApp::frame(float width, float height) {
     m->addBlockDialog();
     m->settingsDialog();
     m->liveDialog();
+    m->webDialog();
     m->closeDialog();
+    m->importDialog();
+    m->exportDialog();
+    m->renameDialog();
     m->updateTick();
     m->updateDialog();
     drawManual();
@@ -6939,22 +7899,32 @@ void StudioApp::frame(float width, float height) {
     // Paintings save by themselves a moment after the last stroke, when chosen.
     if (m->painter.isOpen() && m->painter.dirty()) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) m->lastStroke = ImGui::GetTime();
-        else if (m->settings.autoSave && ImGui::GetTime() - m->lastStroke > 2.0) m->savePainter();
+        else if (m->settings.autoSave && !m->painter.floating() && ImGui::GetTime() - m->lastStroke > 2.0) m->savePainter();
     }
 }
 
 bool StudioApp::requestClose() {
-    m->savePartsNow();
-    if (!m->painter.isOpen() || !m->painter.dirty()) return true;
-    if (m->settings.autoSave) {
-        m->savePainter();
-        return true;
-    }
+    m->savePartsNow(); // (what fails is in the question)
+    if (m->settings.autoSave && m->painter.isOpen() && m->painter.dirty()) m->savePainter();
+    if (m->unsaved().empty()) return true;
     m->closeAsked = true;
+    m->openAsked.reset();
     return false;
 }
 
 bool StudioApp::wantsQuit() const { return m->quitNow; }
+
+int StudioApp::restFor() const {
+    if (busy() || m->quitNow || !m->oldBakes.empty() || m->rebakeAt > 0 || m->partSaveAt > 0 || m->upd->phase == 1 || m->upd->check == 1) return 0;
+    return m->viewMoves ? 45 : 100; // (animated pictures go at 20 steps a second)
+}
+
+void StudioApp::keepWindow(RECT const& normal, bool maximised) {
+    std::array<int, 4> const now{int(normal.left), int(normal.top), int(normal.right), int(normal.bottom)};
+    if (m->settings.window == now && m->settings.windowMax == maximised) return;
+    m->settings.window = now, m->settings.windowMax = maximised;
+    saveSettings(m->settings);
+}
 
 void StudioApp::checkForUpdates(std::string const& feed) {
     if (!feed.empty()) m->updFeed = feed;

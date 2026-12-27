@@ -31,6 +31,10 @@ public:
     // Closing the window: false when the person is asked first (an unsaved painting).
     bool requestClose();
     bool wantsQuit() const;
+    // How long the window may sleep when nobody touches it, in ms (0: something is going on).
+    int  restFor() const;
+    // Where the window is, for the next start (not maximised: left, top, right, bottom).
+    void keepWindow(RECT const& normal, bool maximised);
 
     // Test aids (command line).
     void select(std::string const& block, int index);
@@ -41,6 +45,8 @@ public:
     bool addBlockForTest(std::string const& javaBlock, std::string const& texture);
     bool busy() const;
     bool exportTo(std::filesystem::path const& out);
+    // The web preview page (WebExport.h). blocks: Java names with commas, empty for all.
+    bool exportWeb(std::filesystem::path const& out, std::string const& blocks, bool flatVanilla);
     // Every vanilla block's default state as the editor draws it, one line each (--scan).
     bool scanVanilla(std::filesystem::path const& out);
     void importPbr(std::filesystem::path const& dir); // (tests) copies a LabPBR folder's maps in

@@ -58,12 +58,17 @@ public:
     // when it changes and dims the rest.
     void setArea(std::optional<std::array<float, 4>> area);
     // Once after the face's part was dragged with the move tool: how far, in pixels.
-    // A step done outside the picture (a face's area moved): Ctrl+Z here undoes it through onOther.
-    void     pushOther() {
+    // A step done outside the picture (a face's area moved, a layer moved): Ctrl+Z here undoes it in its turn,
+    // through onOther, which is given the step's number and answers false when that step is no longer there
+    // (undone elsewhere, another model): the next one is taken then.
+    void     pushOther(size_t step) {
         pushUndo();
-        if (!mUndo.empty()) mUndo.back().other = true;
+        if (!mUndo.empty()) mUndo.back().other = step;
     }
-    std::function<void(bool redo)> onOther;
+    std::function<bool(bool redo, size_t step)> onOther;
+    // Colours kept for the open pack (Studio stores them per pack); onSwatches after a change.
+    std::vector<uint32_t> swatches;
+    std::function<void()> onSwatches;
     // A picture dragged onto the canvas (its name and the pixel it was let go over), once.
     struct Drop {
         std::string name;
@@ -91,6 +96,8 @@ public:
     // True once after the picture (or the floating paste) changed: upload it again.
     bool takeChanged();
     java::Image const* floating() const { return mFloating ? &mFloat : nullptr; }
+    // The picture as it looks: with the floating piece put down (a copy; the piece goes on floating).
+    java::Image flattened() const;
 
     Tool  tool() const { return mTool; }
     void  setTool(Tool t) { mTool = t; }
@@ -107,6 +114,7 @@ private:
     void     copy(bool cut);
     void     paste();
     void     commitFloat();
+    void     stamp(java::Image& on) const; // the floating piece put down on a picture
     void     lift();                 // the selected pixels become a floating piece (the place left clear)
     void     nudge(int dx, int dy); // moves the selected pixels
     void     flip(bool horizontal);
@@ -136,7 +144,7 @@ private:
         java::Image image;
         Json        meta;
         int         frame = 0;
-        bool        other = false;
+        size_t      other = 0; // a step outside the picture (its number), else 0
     };
     std::vector<Snap> mUndo, mRedo;
     Json              mMeta;
@@ -149,6 +157,7 @@ private:
 
     Tool  mTool = Tool::Pencil;
     float mColor[4]{0.85f, 0.2f, 0.25f, 1.f};
+    char                  mHex[16]   = "";   // the HEX field while it is typed in
     int   mBrush  = 1;
     bool  mMirror = false;
     std::vector<uint32_t> mRecent;

@@ -1,2 +1,5 @@
 // The program icon (the Tessera Studio mark, res/tessera-studio.ico).
 1 ICON "../res/tessera-studio.ico"
+// The web preview's page (WebExport.cpp fills it in); after changing it, touch this file: xmake does
+// not notice.
+WEBVIEWER RCDATA "web/viewer.html"

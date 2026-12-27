@@ -2,6 +2,7 @@
 
 #include "BedrockVanilla.h"
 
+#include <Windows.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <tuple>
 
 namespace tessera::studio {
 
@@ -29,12 +31,74 @@ std::optional<std::string> readFile(fs::path const& p) {
     return s.str();
 }
 
-bool writeFile(fs::path const& p, std::string const& data) {
+namespace {
+
+constexpr wchar_t const* kTempEnd = L".tessera-tmp";
+std::string              gWriteError;
+
+// `code`: what the system said, asked for before anything else could change it.
+bool writeFailed(DWORD code) {
+    gWriteError.clear();
+    wchar_t* text = nullptr;
+    if (code && FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
+                               reinterpret_cast<wchar_t*>(&text), 0, nullptr)) {
+        std::wstring w = text;
+        while (!w.empty() && (w.back() == L'\r' || w.back() == L'\n' || w.back() == L' ')) w.pop_back();
+        gWriteError = u8(fs::path(w));
+    }
+    if (text) LocalFree(text);
+    return false;
+}
+
+fs::path tempBeside(fs::path const& p) {
+    static std::atomic<unsigned> count{0};
+    return p.parent_path() / (p.filename().native() + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(++count) + kTempEnd);
+}
+
+// The finished file takes the other's place. A program that holds the old one open without letting it be replaced
+// (some picture editors) gets it written into instead, as before.
+bool takePlace(fs::path const& temp, fs::path const& p) {
+    DWORD error = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (MoveFileExW(temp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        error = GetLastError();
+        if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED) break;
+        if (DWORD const a = GetFileAttributesW(p.c_str()); a != INVALID_FILE_ATTRIBUTES && (a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY))) break;
+        Sleep(15); // (virus scanners look at new files for a moment)
+    }
+    bool const done = error == ERROR_SHARING_VIOLATION && CopyFileW(temp.c_str(), p.c_str(), FALSE);
+    DeleteFileW(temp.c_str());
+    return done || writeFailed(error);
+}
+
+} // namespace
+
+std::string writeError() { return gWriteError; }
+
+bool isTempFile(fs::path const& p) { return p.native().ends_with(kTempEnd); }
+
+bool writeFile(fs::path const& file, std::string const& data) {
     std::error_code ec;
+    fs::path const  p = fs::is_symlink(file, ec) ? fs::weakly_canonical(file, ec) : file; // (a link stays one)
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-    out << data;
-    return bool(out);
+    fs::path const temp = tempBeside(p);
+    HANDLE const   h    = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return writeFailed(GetLastError());
+    DWORD error = 0;
+    for (size_t at = 0; at < data.size() && !error;) {
+        DWORD const want = DWORD(std::min<size_t>(data.size() - at, 1u << 26));
+        DWORD       put  = 0;
+        if (!WriteFile(h, data.data() + at, want, &put, nullptr)) error = GetLastError();
+        else if (put != want) error = ERROR_DISK_FULL;
+        at += put;
+    }
+    if (!error && !FlushFileBuffers(h)) error = GetLastError();
+    CloseHandle(h);
+    if (error) {
+        DeleteFileW(temp.c_str());
+        return writeFailed(error);
+    }
+    return takePlace(temp, p);
 }
 
 namespace {
@@ -43,8 +107,9 @@ class DirAssets : public java::Assets {
 public:
     explicit DirAssets(fs::path root) : mRoot(std::move(root)) {
         std::error_code ec;
+        // Names cut from the paths themselves: fs::relative asks the disk about every folder on the way, for every file.
         for (auto it = fs::recursive_directory_iterator(mRoot, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
-            if (!ec && it->is_regular_file()) mFiles.push_back(u8(fs::relative(it->path(), mRoot)));
+            if (!ec && it->is_regular_file() && !isTempFile(it->path())) mFiles.push_back(u8(it->path().lexically_relative(mRoot)));
         std::sort(mFiles.begin(), mFiles.end());
     }
     std::optional<std::string> read(std::string const& path) const override {
@@ -111,19 +176,23 @@ bool isPackRoot(fs::path const& d) {
 std::string packTitle(java::Assets const& pack, std::string const& fallback) {
     if (auto m = pack.read("manifest.json"))
         if (auto j = Json::parse(*m, nullptr, false, true); j.is_object() && j.contains("header") && j["header"].is_object()) {
-            std::string const n = j["header"].value("name", std::string{});
+            std::string const n = valueOr(j["header"], "name", std::string{});
             if (!n.empty() && !n.starts_with("pack.")) return n;
         }
     return fallback;
 }
 
+} // namespace
+
 std::optional<java::Image> packBedrockTexture(java::Assets const& pack, std::string const& javaName) {
     std::string const dir = javaName.starts_with("item/") ? "textures/items/" : "textures/blocks/";
-    for (auto const& name : java::bedrockTextureNames(javaName))
-        if (auto bytes = pack.read(dir + name + ".png"))
-            if (auto img = java::decodePng(*bytes)) return img;
-    return std::nullopt;
+    return java::bedrockAsJava(javaName, [&](std::string const& name) -> std::optional<java::Image> {
+        auto bytes = pack.read(dir + name + ".png");
+        return bytes ? java::decodePng(*bytes) : std::nullopt;
+    });
 }
+
+namespace {
 
 constexpr int  kDir[6][3]   = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
 char const*    kFaceName[6] = {"down", "up", "north", "south", "west", "east"};
@@ -199,7 +268,8 @@ public:
         mOut.write(body.data(), std::streamsize(body.size()));
         mCentral.push_back({name, uint32_t(crc), uint32_t(body.size()), uint32_t(data.size()), method, offset});
     }
-    void finish() {
+    // Whether all of it reached the disk.
+    bool finish() {
         uint32_t const start = uint32_t(mOut.tellp());
         for (auto const& e : mCentral) {
             put32(0x02014b50), put16(20), put16(20), put16(0x0800), put16(e.method), put16(0), put16(kDate);
@@ -209,6 +279,8 @@ public:
         }
         uint32_t const size = uint32_t(mOut.tellp()) - start;
         put32(0x06054b50), put16(0), put16(0), put16(uint16_t(mCentral.size())), put16(uint16_t(mCentral.size())), put32(size), put32(start), put16(0);
+        mOut.close();
+        return !mOut.fail();
     }
 
 private:
@@ -304,7 +376,7 @@ std::unique_ptr<java::ZipAssets> openVanilla(fs::path& jar) {
     return z;
 }
 
-Baked bakePack(java::Assets const& pack, java::Assets const* vanilla, BedrockVanilla const* game) {
+Baked bakePack(java::Assets const& pack, java::Assets const* vanilla, BedrockVanilla const* game, std::atomic<bool> const* stop) {
     Recorder                packRec(pack);
     std::optional<Recorder> vanillaRec;
     if (vanilla) vanillaRec.emplace(*vanilla);
@@ -329,6 +401,9 @@ Baked bakePack(java::Assets const& pack, java::Assets const* vanilla, BedrockVan
             (img ? b.fromGame : gameMissed).insert(name);
             return img;
         };
+    if (stop) options.progress = [stop](size_t, size_t) {
+        if (*stop) throw BakeStopped{};
+    };
     auto const start = std::chrono::steady_clock::now();
     b.result         = java::bake(options);
     b.ms             = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
@@ -345,7 +420,7 @@ Baked bakePack(java::Assets const& pack, java::Assets const* vanilla, BedrockVan
     return b;
 }
 
-std::vector<Quad> ruleQuads(Json const& rule, std::map<std::string, java::Image> const& textures) {
+std::vector<Quad> ruleQuads(Json const& rule, std::map<std::string, java::Image> const& textures, uint32_t blockTint) {
     auto texOf = [&](std::string const& name) -> java::Image const* {
         auto it = textures.find(baseName(name));
         return it == textures.end() ? nullptr : &it->second;
@@ -363,6 +438,7 @@ std::vector<Quad> ruleQuads(Json const& rule, std::map<std::string, java::Image>
             for (size_t i = 0; i < 8; ++i) q.uv[i] = u[i].get<float>();
             q.dir = jq.value("d", -1);
             if (int const tc = jq.value("tc", -1); tc >= 0) q.tint = uint32_t(tc);
+            else if (jq.value("ti", -1) >= 0) q.tint = blockTint;
             quads.push_back(q);
         }
         return quads;
@@ -375,13 +451,22 @@ std::vector<Quad> ruleQuads(Json const& rule, std::map<std::string, java::Image>
         ry = ((r->value("y", 0) / 90) % 4 + 4) % 4;
     }
     for (int d = 0; d < 6; ++d) {
-        std::string const  want = std::string("*:") + kFaceName[unrotate(d, rx, ry)];
+        int const          own  = unrotate(d, rx, ry); // the model's face that looks this way once turned
+        std::string const  want = std::string("*:") + kFaceName[own];
         java::Image const* tex  = nullptr;
         if (auto it = rep->find(want); it != rep->end() && it->is_string()) tex = texOf(it->get<std::string>());
         else
             for (auto const& [k, v] : rep->items())
                 if (k.starts_with(want + "@") && v.is_string()) tex = texOf(v.get<std::string>());
-        if (tex) quads.push_back(cubeFace(d, tex));
+        if (!tex) continue;
+        Quad q = cubeFace(own, tex); // its picture turns with it
+        for (size_t v = 0; v < 4; ++v) {
+            float *x = &q.p[v * 3], *y = x + 1, *z = x + 2;
+            for (int i = 0; i < rx; ++i) std::tie(*y, *z) = std::pair{*z, 1 - *y};
+            for (int i = 0; i < ry; ++i) std::tie(*x, *z) = std::pair{1 - *z, *x};
+        }
+        q.dir = d;
+        quads.push_back(q);
     }
     return quads;
 }
@@ -424,28 +509,35 @@ bool createPack(fs::path const& dir, std::string const& name, std::string const&
     return fs::is_directory(dir / "assets" / "minecraft", ec);
 }
 
-bool exportMcpack(fs::path const& folder, fs::path const& out, std::string const& name, size_t& files) {
+bool exportMcpack(fs::path const& folder, fs::path const& out, std::string const& name, size_t& files, std::vector<std::string>& unreadable) {
     std::error_code                                ec;
+    fs::path const                                 own = out.lexically_normal();
     std::vector<std::pair<std::string, fs::path>> list;
     for (auto it = fs::recursive_directory_iterator(folder, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec || !it->is_regular_file()) continue;
-        std::string const rel = u8(fs::relative(it->path(), folder));
+        if (isTempFile(it->path()) || it->path().lexically_normal() == own) continue; // (an earlier export inside the pack's folder)
+        std::string const rel = u8(it->path().lexically_relative(folder));
         std::string       fn  = u8(it->path().filename());
         std::transform(fn.begin(), fn.end(), fn.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         if (fn == "desktop.ini" || fn == "thumbs.db" || fn == ".ds_store" || rel.starts_with(".git/")) continue;
         list.emplace_back(rel, it->path());
     }
     std::sort(list.begin(), list.end());
-    ZipWriter zip(out);
-    if (!zip.ok()) return false;
+    fs::path const temp = tempBeside(out); // (an earlier export stays whole until this one is)
+    ZipWriter      zip(temp);
+    if (!zip.ok()) return writeFailed(GetLastError());
     bool hasManifest = false;
     for (auto const& [rel, p] : list) hasManifest |= rel == "manifest.json";
     if (!hasManifest) zip.add("manifest.json", manifest(name, "Tessera").dump(2));
     files = 0;
     for (auto const& [rel, p] : list)
-        if (auto data = readFile(p)) zip.add(rel, *data), ++files;
-    zip.finish();
-    return true;
+        if (auto data = readFile(p); data && data->size() == fs::file_size(p, ec) && !ec) zip.add(rel, *data), ++files;
+        else unreadable.push_back(rel);
+    bool const written = zip.finish();
+    if (written && unreadable.empty()) return takePlace(temp, out);
+    DWORD const error = GetLastError();
+    fs::remove(temp, ec);
+    return writeFailed(unreadable.empty() ? (error ? error : ERROR_DISK_FULL) : 0);
 }
 
 } // namespace tessera::studio

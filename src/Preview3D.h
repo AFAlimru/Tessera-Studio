@@ -29,6 +29,8 @@ public:
 
     // A texture for ImGui (thumbnails), uploaded once per picture.
     ImTextureID texture(java::Image const* image);
+    // Drops the texture made for an image (before the image goes away or its pixels change).
+    void forget(java::Image const* image);
 
     // The quad under a point of the last rendered view (pixels from its top-left) and where on its
     // picture (0..1, first frame of animated strips), or quad -1.
@@ -51,6 +53,10 @@ public:
         if (frames == mFrames) return;
         mFrames = std::move(frames);
         mDirty  = true;
+    }
+    int frameOf(java::Image const* image) const {
+        auto it = mFrames.find(image);
+        return it == mFrames.end() ? 0 : it->second;
     }
     // Shader maps per picture (labPBR normal "_n", specular "_s"; either may be null) for the lit view.
     void setMaps(std::map<java::Image const*, std::pair<java::Image const*, java::Image const*>> maps);

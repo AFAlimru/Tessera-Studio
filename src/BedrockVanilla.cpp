@@ -189,6 +189,15 @@ std::unique_ptr<BedrockVanilla> BedrockVanilla::load(fs::path const& vanillaPack
                     if (first->is_object() && first->contains("path")) first = &(*first)["path"];
                     if (first->is_string()) v->mTerrain[k] = first->get<std::string>();
                 }
+        if (auto t = readFile(pack / "textures" / "flipbook_textures.json"))
+            if (auto j = Json::parse(*t, nullptr, false, true); j.is_array())
+                for (auto const& e : j) {
+                    if (!e.is_object() || !e.contains("flipbook_texture") || !e["flipbook_texture"].is_string()) continue;
+                    Json a = Json::object();
+                    if (auto f = e.find("ticks_per_frame"); f != e.end() && f->is_number_integer()) a["frametime"] = *f;
+                    if (auto f = e.find("frames"); f != e.end() && f->is_array()) a["frames"] = *f;
+                    v->mFlipbooks[e["flipbook_texture"].get<std::string>()] = {{"animation", a}};
+                }
         if (auto b = readFile(pack / "blocks.json"))
             if (auto j = Json::parse(*b, nullptr, false, true); j.is_object())
                 for (auto const& [k, e] : j.items()) {
@@ -268,21 +277,23 @@ bool BedrockVanilla::hasTexture(std::string const& javaName) const {
 
 std::optional<java::Image> BedrockVanilla::texture(std::string const& javaName) const {
     std::string const dir = javaName.starts_with("item/") ? "textures/items/" : "textures/blocks/";
-    for (auto const& name : java::bedrockTextureNames(javaName)) {
-        auto img = decode(dir + name);
-        if (!img) continue;
-        // Bedrock's dust line runs east-west; Java's line0/line1 run north-south (as the game does it).
-        if ((javaName.ends_with("redstone_dust_line0") || javaName.ends_with("redstone_dust_line1")) && name == "redstone_dust_line"
-            && img->width == img->height) {
-            java::Image turned = *img;
-            int const   w      = img->width;
-            for (int y = 0; y < w; ++y)
-                for (int x = 0; x < w; ++x) turned.pixels[size_t(y) * size_t(w) + size_t(x)] = img->pixels[size_t(x) * size_t(w) + size_t(w - 1 - y)];
-            img = std::move(turned);
-        }
-        return img;
+    return java::bedrockAsJava(javaName, [&](std::string const& name) { return decode(dir + name); });
+}
+
+nlohmann::json BedrockVanilla::animation(std::string const& name) const {
+    std::string path; // the game's own picture behind the name
+    if (name.starts_with("bedrock:")) path = name.substr(8);
+    else {
+        std::string const java = name.starts_with("minecraft:") ? name.substr(10) : name;
+        std::string const dir  = java.starts_with("item/") ? "textures/items/" : "textures/blocks/";
+        java::bedrockAsJava(java, [&](std::string const& n) {
+            auto img = decode(dir + n);
+            if (img) path = dir + n;
+            return img;
+        });
     }
-    return std::nullopt;
+    auto it = mFlipbooks.find(path);
+    return it == mFlipbooks.end() ? Json() : it->second;
 }
 
 } // namespace tessera::studio

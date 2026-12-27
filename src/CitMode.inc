@@ -48,7 +48,20 @@
         ImGui::DockBuilderFinish(dock);
     }
 
+    void keepCitDraft() { // (as keepCtmDraft)
+        if (citFormFor.empty()) return;
+        for (auto const& f : citRules)
+            if (f.path == citFormFor) {
+                if (std::string text = citChanged(f); !text.empty()) citDrafts[f.path] = {std::move(text), citFormText};
+                else citDrafts.erase(f.path);
+            }
+        citFormFor.clear();
+    }
+    std::string citFormText;
+    bool        citFileMoved = false;
+
     void loadCitRules() {
+        keepCitDraft();
         citLoaded = true;
         citModelIcons.clear();
         citIcons.reset();
@@ -70,7 +83,8 @@
         if (citItemList.empty()) {
             std::set<std::string> all;
             for (auto const& i : names.items()) all.insert(i);
-            for (auto const& b : javaBlocks()) all.insert(b);
+            for (auto const& b : javaBlocks())
+                if (!blockWithoutItem(b)) all.insert(b);
             for (auto const& i : citkit::wearingItems()) all.insert(i);
             for (auto const& f : citRules)
                 if (f.rule)
@@ -94,7 +108,8 @@
             {"enchanted_book", "book_enchanted"}, {"potion", "potion_bottle_drinkable"}, {"splash_potion", "potion_bottle_splash"},
             {"lingering_potion", "potion_bottle_lingering"}, {"writable_book", "book_writable"}, {"written_book", "book_written"},
             {"glass_bottle", "potion_bottle_empty"}, {"experience_bottle", "experience_bottle"}, {"golden_apple", "apple_golden"},
-            {"enchanted_golden_apple", "apple_golden"}, {"filled_map", "map_filled"}, {"map", "map_empty"},
+            {"enchanted_golden_apple", "apple_golden"}, {"filled_map", "map_filled"}, {"map", "map_empty"}, {"bucket", "bucket_empty"},
+            {"cod", "fish_raw"}, {"cooked_cod", "fish_cooked"}, {"salmon", "fish_salmon_raw"}, {"cooked_salmon", "fish_salmon_cooked"}, {"tropical_fish", "fish_clownfish_raw"},
         };
         auto const  bed   = kBedrock.find(id);
         auto const& bedE  = store.get(std::string("bedrock:textures/items/") + (bed != kBedrock.end() ? bed->second : id.c_str()));
@@ -102,6 +117,8 @@
         for (auto const& [java, bedrock] : {std::pair{"golden_", "gold_"}, std::pair{"wooden_", "wood_"}})
             if (id.starts_with(java))
                 if (auto const& e = store.get("bedrock:textures/items/" + std::string(bedrock) + id.substr(std::strlen(java))); !e.image.empty()) return &e.image;
+        for (auto const& n : bedrockItemPictures(id))
+            if (auto const& e = store.get("bedrock:textures/items/" + n); !e.image.empty()) return &e.image;
         // A block item: the block drawn large enough for the slot (the game draws it in 3D, sharp).
         auto [it, fresh] = citModelIcons.try_emplace("block:" + id);
         if (fresh) it->second = rasterIcon(blockDrawn(id).quads, 128);
@@ -138,6 +155,8 @@
         case citkit::Check::What::Damage: return t.citDamage;
         case citkit::Check::What::Count: return t.citCount;
         case citkit::Check::What::Enchant: return t.citEnchant;
+        case citkit::Check::What::Hand: return t.citHand;
+        case citkit::Check::What::Other: return t.citOther;
         default: return t.citPotion;
         }
     }
@@ -292,11 +311,59 @@
         return out;
     }
 
+    // ---- item kinds, roughly as the creative inventory sorts them (for filtering the lists) ----
+    enum ItemKind { IkAll, IkBlock, IkTool, IkArmor, IkFood, IkPotion, IkEgg, IkDisc, IkDye, IkOther, IkCount };
+    static int itemKind(std::string id) {
+        if (auto c = id.find(':'); c != std::string::npos) id.erase(0, c + 1);
+        auto has  = [&](char const* s) { return id.find(s) != std::string::npos; };
+        auto ends = [&](char const* s) { return id.ends_with(s); };
+        auto any  = [&](std::initializer_list<char const*> l) { return std::any_of(l.begin(), l.end(), [&](char const* s) { return id == s; }); };
+        if (ends("_spawn_egg")) return IkEgg;
+        if (id.starts_with("music_disc") || id.starts_with("disc_fragment")) return IkDisc;
+        if (ends("_dye")) return IkDye;
+        if (has("potion") || id == "tipped_arrow" || id == "experience_bottle" || id == "ominous_bottle") return IkPotion;
+        if (ends("_helmet") || ends("_chestplate") || ends("_leggings") || ends("_boots") || ends("_horse_armor") || ends("_nautilus_armor") || any({"elytra", "shield", "wolf_armor"}))
+            return IkArmor;
+        if (ends("_sword") || ends("_pickaxe") || ends("_axe") || ends("_shovel") || ends("_hoe") || ends("_spear") ||
+            ends("_boat") || ends("_raft") || ends("minecart") || ends("bundle") || ends("_harness") || (ends("bucket") && id != "milk_bucket") ||
+            any({"bow", "crossbow", "trident", "mace", "shears", "flint_and_steel", "fishing_rod", "carrot_on_a_stick", "warped_fungus_on_a_stick", "brush", "spyglass",
+                 "compass", "recovery_compass", "clock", "lead", "name_tag", "bundle", "arrow", "spectral_arrow", "wind_charge", "fire_charge", "firework_rocket", "snowball", "egg", "brown_egg", "blue_egg",
+                 "ender_pearl", "ender_eye", "end_crystal", "saddle", "totem_of_undying", "map", "filled_map", "goat_horn"}))
+            return IkTool;
+        if (has("cooked_") || ends("_stew") || ends("_soup") || ends("_berries") ||
+            any({"apple", "golden_apple", "enchanted_golden_apple", "bread", "beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon", "tropical_fish",
+                 "pufferfish", "carrot", "golden_carrot", "potato", "baked_potato", "poisonous_potato", "beetroot", "melon_slice", "cookie",
+                 "pumpkin_pie", "cake", "dried_kelp", "honey_bottle", "chorus_fruit", "rotten_flesh", "spider_eye", "milk_bucket"}))
+            return IkFood;
+        if (std::binary_search(javaBlocks().begin(), javaBlocks().end(), id)) return IkBlock;
+        return IkOther;
+    }
+    char const* itemKindName(int k) const {
+        auto& t = T();
+        char const* names[IkCount] = {t.ikAll, t.ikBlock, t.ikTool, t.ikArmor, t.ikFood, t.ikPotion, t.ikEgg, t.ikDisc, t.ikDye, t.ikOther};
+        return names[std::clamp(k, 0, int(IkCount) - 1)];
+    }
+    // A small "kind: ..." combo; true when changed.
+    bool itemKindFilter(char const* id, int& kind, float width) {
+        bool changed = false;
+        ImGui::SetNextItemWidth(width);
+        std::string const label = tr(T().ikFilter, itemKindName(kind));
+        fonts::note(label);
+        if (ImGui::BeginCombo(id, label.c_str())) {
+            for (int k = 0; k < IkCount; ++k)
+                if (ImGui::Selectable(itemKindName(k), k == kind)) kind = k, changed = true;
+            ImGui::EndCombo();
+        }
+        return changed;
+    }
+    int citKind = IkAll, citPickKind = IkAll;
+
     void citRulesPanel() {
         auto& t = T();
         if (ore::button("##citadd", t.citAdd, ore::Variant::Primary, {ImGui::GetContentRegionAvail().x, 0}, !editable())) startCitWizard();
         if (!editable() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ore::tooltip(t.readOnlyPack);
         ore::searchField("##citsearch", citSearch, sizeof(citSearch), t.search, ImGui::GetContentRegionAvail().x);
+        itemKindFilter("##citkind", citKind, ImGui::GetContentRegionAvail().x);
         ore::textWrapped(t.citOrderNote, ore::color::TextDim);
         ImGui::BeginChild("##citlist");
         if (citRules.empty()) ore::textWrapped(t.citNone, ore::color::TextDim);
@@ -306,6 +373,9 @@
         for (size_t i = 0; i < citRules.size(); ++i) {
             auto const& f = citRules[i];
             if (!needle.empty() && !containsNoCase(f.path, needle) && !(f.rule && containsNoCase(citSummary(*f.rule), needle))) continue;
+            bool const known = f.rule && !f.rule->items.empty(); // a rule that cannot be read, or names no item: under "other"
+            if (citKind != IkAll && !(known ? std::any_of(f.rule->items.begin(), f.rule->items.end(), [&](std::string const& i) { return itemKind(i) == citKind; }) : citKind == IkOther))
+                continue; // (the order stays the order the game checks them in)
             shown.push_back(int(i));
         }
         float const rowH = ore::s(40) + ImGui::GetStyle().ItemSpacing.y;
@@ -335,7 +405,7 @@
                 std::string const sub  = f.rule ? citSummary(*f.rule) : std::string(t.citBroken);
                 fonts::note(name), fonts::note(sub);
                 ImGui::PushClipRect({x, at.y}, {at.x + ImGui::GetContentRegionAvail().x, at.y + ore::s(40)}, true);
-                dl->AddText({x, at.y + ore::s(3)}, ore::color::Text, name.c_str());
+                dl->AddText({x, at.y + ore::s(3)}, ore::color::Text, (name + (citHasChanges(f.path) ? " *" : "")).c_str());
                 dl->AddText({x, at.y + ore::s(21)}, !f.rule ? ore::color::Red : !f.rule->warnings.empty() ? ore::color::Yellow : ore::color::TextDim, sub.c_str());
                 ImGui::PopClipRect();
                 ImGui::PopID();
@@ -352,10 +422,12 @@
         if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLarge)) {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(), citItemSearch[0] = 0;
             ore::searchField("##itemsearch", citItemSearch, sizeof(citItemSearch), T().citSearchItems, ImGui::GetContentRegionAvail().x);
+            itemKindFilter("##pickkind", citPickKind, ImGui::GetContentRegionAvail().x);
             std::string const               needle = citItemSearch;
             std::vector<std::string const*> shown;
             for (auto const& i : citItems())
-                if (needle.empty() || containsNoCase(i, needle) || containsNoCase(names.name(i), needle)) shown.push_back(&i);
+                if ((needle.empty() || containsNoCase(i, needle) || containsNoCase(names.name(i), needle)) && (citPickKind == IkAll || itemKind(i) == citPickKind))
+                    shown.push_back(&i);
             ImGuiListClipper clip;
             clip.Begin(int(shown.size()), ore::s(27));
             while (clip.Step())
@@ -561,8 +633,8 @@
             auto const& rf = citRules[size_t(i)];
             ImGui::PushID(i);
             auto const   checks = citkit::explain(*rf.rule, citStack);
-            bool         all    = true;
-            for (auto const& c : checks) all &= c.ok;
+            bool         all    = true, untested = false;
+            for (auto const& c : checks) all &= c.ok, untested |= !c.known;
             ImVec2 const at = ImGui::GetCursorScreenPos();
             float const  rh = ore::s(52);
             if (ImGui::Selectable("##r", citSel == i, 0, {0, rh})) citSel = i, citListScroll = true;
@@ -577,11 +649,11 @@
             }
             float             x    = at.x + th + ore::s(12);
             std::string const name = citkit::shortName(rf.path);
-            std::string const tag  = i == win ? std::string(t.citThisOne) : all && win >= 0 && i > win ? std::string(t.citEarlierWins) : std::string{};
+            std::string const tag  = untested ? std::string(t.citNotTested) : i == win ? std::string(t.citThisOne) : all && win >= 0 && i > win ? std::string(t.citEarlierWins) : std::string{};
             fonts::note(name), fonts::note(tag);
             dl->AddText({x, at.y + ore::s(3)}, ore::color::Text, name.c_str());
             if (!tag.empty())
-                dl->AddText({x + ImGui::CalcTextSize(name.c_str()).x + ore::s(10), at.y + ore::s(3)}, i == win ? ore::color::GreenEdge : ore::color::Yellow, tag.c_str());
+                dl->AddText({x + ImGui::CalcTextSize(name.c_str()).x + ore::s(10), at.y + ore::s(3)}, i == win && !untested ? ore::color::GreenEdge : ore::color::Yellow, tag.c_str());
             // The conditions as chips: green met, red not.
             float cx = x;
             for (auto const& c : checks) {
@@ -591,9 +663,10 @@
                 float const  mk = ts.y * 0.8f; // the mark: a tick or a cross, drawn
                 if (cx + ts.x + mk + ore::s(14) > at.x + ImGui::GetContentRegionAvail().x && cx > x) break;
                 ImVec2 const c0{cx, at.y + ore::s(24)}, c1{cx + mk + ts.x + ore::s(14), at.y + ore::s(24) + ts.y + ore::s(4)};
-                dl->AddRectFilled(c0, c1, c.ok ? ore::color::rgb(0x2E6B34) : ore::color::rgb(0x7A2E2E), ore::s(3));
+                dl->AddRectFilled(c0, c1, !c.known ? ore::color::rgb(0x6B5A1E) : c.ok ? ore::color::rgb(0x2E6B34) : ore::color::rgb(0x7A2E2E), ore::s(3));
                 ImVec2 const m0{c0.x + ore::s(5), c0.y + (c1.y - c0.y - mk) / 2};
-                if (c.ok) dl->AddPolyline(std::array<ImVec2, 3>{ImVec2{m0.x, m0.y + mk * 0.55f}, ImVec2{m0.x + mk * 0.38f, m0.y + mk * 0.9f}, ImVec2{m0.x + mk, m0.y + mk * 0.1f}}.data(), 3, ore::color::Text, 0, ore::s(2));
+                if (!c.known) dl->AddText({m0.x + mk * 0.25f, c0.y + ore::s(2)}, ore::color::Text, "?");
+                else if (c.ok) dl->AddPolyline(std::array<ImVec2, 3>{ImVec2{m0.x, m0.y + mk * 0.55f}, ImVec2{m0.x + mk * 0.38f, m0.y + mk * 0.9f}, ImVec2{m0.x + mk, m0.y + mk * 0.1f}}.data(), 3, ore::color::Text, 0, ore::s(2));
                 else {
                     dl->AddLine({m0.x + mk * 0.1f, m0.y + mk * 0.1f}, {m0.x + mk * 0.9f, m0.y + mk * 0.9f}, ore::color::Text, ore::s(2));
                     dl->AddLine({m0.x + mk * 0.9f, m0.y + mk * 0.1f}, {m0.x + mk * 0.1f, m0.y + mk * 0.9f}, ore::color::Text, ore::s(2));
@@ -652,6 +725,19 @@
         setMode(2);
     }
 
+    std::string citUnsaved() const { // (as ctmUnsaved)
+        for (auto const& f : citRules)
+            if (f.path == citFormFor) return citChanged(f);
+        return {};
+    }
+    std::string citChanged(citkit::RuleFile const& f) const {
+        if (!editable()) return {};
+        if (citRaw != citRawSaved) return citRaw;
+        if (!f.rule) return {};
+        std::string const text = citkit::writeForm(citForm, f.text);
+        return text == f.text ? std::string{} : text;
+    }
+
     void citRulePanel() {
         auto& t = T();
         auto const* f = citRule();
@@ -660,14 +746,25 @@
             return;
         }
         if (citFormFor != f->path) {
+            keepCitDraft();
             citFormFor = f->path;
             citModelAsk = false;
-            citRaw = citRawSaved = f->text;
+            citRaw = citRawSaved = citFormText = f->text;
+            citFileMoved = false;
             citForm = citkit::formOf(f->text);
+            if (auto it = citDrafts.find(f->path); it != citDrafts.end()) {
+                citFileMoved    = it->second.from != f->text;
+                citRaw          = it->second.text;
+                auto const form = citkit::formOf(citRaw);
+                if (f->rule && citkit::writeForm(form, f->text) == citRaw) citForm = form, citRaw = f->text;
+                citDrafts.erase(it);
+            }
         }
         std::string const fileName = citkit::shortName(f->path);
         fonts::note(fileName);
-        ore::text(fileName.c_str(), ore::color::Text, fonts::bold());
+        ore::text((fileName + (citHasChanges(f->path) ? " *" : "")).c_str(), ore::color::Text, fonts::bold());
+        if (citFileMoved) ore::textWrapped(t.ruleFileMoved, ore::color::Yellow);
+        if (auto const v = citkit::lostBackslash(f->text); !v.empty()) ore::textWrapped(tr(t.pfBackslash, v).c_str(), ore::color::Yellow);
         if (!f->rule) ore::textWrapped(tr(t.ctmCannotRead, f->error).c_str(), ore::color::Red);
         else
             for (auto const& w : f->rule->warnings) {
@@ -683,6 +780,8 @@
             if (ImGui::BeginTabItem(t.ctmRawTab)) {
                 ImGui::BeginDisabled(ro);
                 if (ore::button("##citrawsave", t.save, ore::Variant::Primary, {0, 0}, citRaw == citRawSaved)) writeCitFile(f->path, citRaw);
+                ImGui::SameLine();
+                if (ore::button("##citrawrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, citRaw == citRawSaved)) citRaw = citRawSaved;
                 ImGui::EndDisabled();
                 ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_AllowTabInput;
                 if (ro) flags |= ImGuiInputTextFlags_ReadOnly;
@@ -754,9 +853,10 @@
         std::string const text    = citkit::writeForm(citForm, f.text);
         bool const        changed = text != f.text;
         ImGui::Spacing();
-        if (ore::button("##citsave", t.save, ore::Variant::Primary, {0, 0}, !changed)) writeCitFile(f.path, text);
+        if (citRaw != citRawSaved) ore::textWrapped(t.ruleRawChanged, ore::color::Yellow);
+        if (ore::button("##citsave", t.save, ore::Variant::Primary, {0, 0}, !changed || citRaw != citRawSaved)) writeCitFile(f.path, text);
         ImGui::SameLine();
-        if (ore::button("##citrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, !changed)) citFormFor.clear();
+        if (ore::button("##citrevert", t.codeRevert, ore::Variant::Dark, {0, 0}, !changed)) citForm = citkit::formOf(f.text), citModelAsk = false;
         ImGui::SameLine();
         if (ore::button("##citdel", t.citDelete, ore::Variant::Destructive)) citDeleteAsk = true;
         ImGui::EndDisabled();
@@ -809,6 +909,7 @@
 
     void makeCitModel(citkit::RuleFile const& f) {
         if (!editable() || !f.rule) return;
+        if (citFormFor == f.path && citRaw != citRawSaved) return setMessage(T().ruleRawChanged, true);
         auto const& r = *f.rule;
         std::string base = citkit::shortName(f.path);
         if (base.ends_with(".properties")) base.resize(base.size() - 11);
@@ -817,7 +918,7 @@
         if (!from) from = itemPicture(r.items.empty() ? "" : r.items[0]);
         if (!from || from->empty()) return setMessage(T().citNoIcon, true);
         std::string const item = r.items.empty() ? "" : r.items[0];
-        if (!writeExtrudedModel(name, *from, item, 1.f)) return setMessage(T().ctmWriteFailed, true);
+        if (!writeExtrudedModel(name, *from, item, 1.f)) return setMessage(failText(T().ctmWriteFailed), true);
         citForm.model   = name;
         citForm.texture.clear();
         citModelAsk     = false;
@@ -827,10 +928,13 @@
 
     void writeCitFile(std::string const& path, std::string const& text) {
         if (!editable()) return setMessage(T().needFolderPack, true);
-        if (!writeFile(pack->folder / pathOf(path), text)) return setMessage(T().ctmWriteFailed, true);
+        if (!writeFile(pack->folder / pathOf(path), text)) return setMessage(failText(T().ctmWriteFailed), true);
         setMessage(tr(T().saved, citkit::shortName(path)), false);
         citSelectAfter = path;
-        citFormFor.clear();
+        if (citFormFor == path) citFormFor.clear();
+        citDrafts.erase(path);
+        for (auto& f : citRules) // (what is shown until the pack is read again)
+            if (f.path == path) f.text = text, f.rule = cit::parse(path, text, f.error);
         reload();
     }
 
@@ -856,6 +960,7 @@
                     if (fs::exists(file, ec)) moveToRecycleBin(file);
                 setMessage(tr(t.deleted, citkit::shortName(f->path)), false);
                 citDeleteAsk = false;
+                citFormFor.clear(), citDrafts.erase(f->path);
                 reload();
             }
             ImGui::SameLine();

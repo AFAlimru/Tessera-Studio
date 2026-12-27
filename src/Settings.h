@@ -33,8 +33,8 @@ struct Settings {
     bool  gizmoLocal = false; // arrows follow the block's facing
     float moveStep   = 1.0f;  // pixels per drag step (0: free)
     std::map<std::string, std::string> keys; // changed shortcuts: action -> "Ctrl+N"
-    // Which panels are shown: blocks, models, textures, preview, canvas, details, paint, check, elements, files, code.
-    std::array<bool, 11> panels{true, true, true, true, true, true, true, true, true, true, true};
+    // Which panels are shown: blocks, models, textures, preview, canvas, details, paint, check, elements, files, code, game.
+    std::array<bool, 12> panels{true, true, true, true, true, true, true, true, true, true, true, true};
     float                sensitivity = 1.0f;
     bool                 invertX     = false;
     bool                 invertY     = false;
@@ -45,7 +45,13 @@ struct Settings {
     bool                  updateCheck = true;  // look for a newer version on start
     bool                  updatePre   = true;  // offer test versions (prereleases) too
     std::string           updateSkip;          // a version the user chose to skip ("v0.1.0-alpha.2")
+    std::map<std::string, std::vector<uint32_t>> swatches; // kept colours, by pack folder
+    bool                  gameFollow   = true;  // F3+S in the game picks the block here
+    bool                  gameAutoShot = false; // a picture of the game after each load
     bool                  liveAuto = false; // apply every save to the game at once (else on "Apply to the game")
+    // the window as it was left: left, top, right, bottom (not maximised), and whether it was maximised
+    std::optional<std::array<int, 4>> window;
+    bool                              windowMax = false;
     // places
     std::vector<std::filesystem::path> recent;
     std::filesystem::path              newPackDir; // where new packs go

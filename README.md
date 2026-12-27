@@ -14,7 +14,7 @@
 
 </div>
 
-> **0.1.0-alpha.3 — pre-release.** Expect rough edges and back up your packs.
+> **0.1.0-alpha.4 — pre-release.** Expect rough edges and back up your packs.
 
 Tessera Studio is a desktop editor for [Tessera](https://github.com/AFAlimru/Tessera) resource packs. Tessera lets a Bedrock resource pack give vanilla blocks real 3D models, connected textures and per-state rules. Tessera Studio is where you make those packs: open a pack, click a block, and shape it, paint it, light it and check it, with the result in 3D the whole time.
 
@@ -28,7 +28,9 @@ Making a pack by hand means juggling block-state files, model files and textures
 - **What you see is what Tessera bakes.** The preview uses Tessera's own baking code and your installed game's vanilla textures, so it matches the game.
 - **Model, paint and light in one place.** Move parts with handles, paint pixels on a canvas or right on the 3D model, and check how it looks at noon, at sunset or at night next to a light block.
 - **Connected textures and item icons.** Make glass that joins up in a few clicks: Studio cuts the tiles from the block's texture and shows on a sample wall which tile goes where. Give items their own icon by name, wear, count or enchantment, and test which rule the game picks.
-- **Straight into the game.** Export a `.mcpack`, or link to a running game with Tessera and watch your changes appear as you save.
+- **Straight into the game.** Export a `.mcpack` for the game's `mods/Tessera/resourcepacks/` folder, or link to a running game with Tessera and watch your changes appear as you save.
+- **See it in the game without leaving Studio.** Look at a block in the world and press `F3+S` to pick it in Studio, take pictures of the game to compare, and read what the game loaded and complained about (Tessera 1.3.0 or newer).
+- **Show it to anyone.** Export a web preview: one `.html` file with your blocks in 3D that opens in any browser, without Studio or the game.
 - **Speaks your language.** 繁體中文, 简体中文 and English, with a searchable manual built in (`F1`).
 - **Updates itself.** When a new version is out, one click installs it.
 
@@ -41,10 +43,10 @@ Making a pack by hand means juggling block-state files, model files and textures
 | Made for | Models of all kinds: entities, items, blocks, animations, many formats | Whole Tessera resource packs for Bedrock blocks |
 | Block states | One model at a time; block-state files are written separately | Every state of every block in a list, with its model, turns and random alternatives |
 | Preview | The model you're editing | The block as Tessera bakes it, with the game's vanilla textures |
-| Getting it in game | Export the model files, then put them into a pack yourself | Export a `.mcpack`, or a live link that reloads a running game |
+| Getting it in game | Export the model files, then put them into a pack yourself | Export a `.mcpack` for `mods/Tessera/resourcepacks/`, or a live link that reloads a running game |
 | Lighting | Model shading in the view | The game's sun and moon, time of day, weather and light blocks |
 
-**Use Blockbench** for a complex model or an entity, then bring the `.bbmodel` in. **Use Tessera Studio** for everything that makes it a working block: states, textures, lighting and the game link.
+**Use Blockbench** for a complex model or an entity, then bring it in: export it as a Java Block/Item model, or import the `.bbmodel` (turned groups are left out). **Use Tessera Studio** for everything that makes it a working block: states, textures, lighting and the game link.
 
 ## A quick tour
 
@@ -112,7 +114,7 @@ From 0.1.0-alpha.2 on, the program tells you when a newer version is out and ins
 
 </div>
 
-> **0.1.0-alpha.3 預發布版**：可能還有問題，請先備份材質包。
+> **0.1.0-alpha.4 預發布版**：可能還有問題，請先備份材質包。
 
 Tessera Studio 是製作 [Tessera](https://github.com/AFAlimru/Tessera) 材質包的桌面工具。Tessera 讓基岩版材質包也能替原版方塊換上真正的 3D 模型、連接材質，並依方塊狀態套用不同規則。Tessera Studio 就是做這種材質包的地方：打開材質包、點一個方塊，就能建模、畫圖、打光、檢查，全程看著 3D 結果。
 
@@ -126,7 +128,9 @@ Tessera Studio 是製作 [Tessera](https://github.com/AFAlimru/Tessera) 材質�
 - **看到的就是 Tessera 烘焙出來的。** 預覽用的是 Tessera 自己的烘焙程式和你電腦上遊戲的原版材質，跟遊戲裡一致。
 - **建模、繪圖、打光一次搞定。** 用把手移動部件，在畫布上或直接在 3D 模型上畫像素，再看看它在中午、黃昏、半夜或光源方塊旁邊長什麼樣子。
 - **連接材質和物品圖示。** 點幾下就做出會連起來的玻璃：Studio 從方塊材質切出各格，並在示範牆上標出每格用在哪裡。物品可以依名稱、耐久、數量或附魔換圖示，還能測試遊戲會用哪條規則。
-- **直接進遊戲。** 匯出 `.mcpack`，或連到正在跑 Tessera 的遊戲，存檔後馬上在遊戲裡看到變化。
+- **直接進遊戲。** 匯出 `.mcpack` 放進遊戲的 `mods/Tessera/resourcepacks/`，或連到正在跑 Tessera 的遊戲，存檔後馬上在遊戲裡看到變化。
+- **不離開 Studio 就能對照遊戲。** 在世界裡看著方塊按 `F3+S`，Studio 就會選到它；還能擷取遊戲畫面比對，看遊戲載入了什麼、報了哪些錯（需要 Tessera 1.3.0 以上）。
+- **給任何人看。** 匯出網頁預覽：一個 `.html` 檔，用瀏覽器就能看到你的方塊的 3D 樣子，不用裝 Studio 或遊戲。
 - **三種語言。** 繁體中文、简体中文、English，還有可以搜尋的內建說明書（`F1`）。
 - **自己會更新。** 有新版時按一下就裝好。
 
@@ -139,10 +143,10 @@ Tessera Studio 是製作 [Tessera](https://github.com/AFAlimru/Tessera) 材質�
 | 用途 | 各種模型：生物、物品、方塊、動畫，支援很多格式 | 整個給基岩版方塊用的 Tessera 材質包 |
 | 方塊狀態 | 一次編輯一個模型，方塊狀態檔要另外寫 | 列出每個方塊的每種狀態，以及它的模型、旋轉和隨機變化 |
 | 預覽 | 正在編輯的模型 | Tessera 烘焙後的方塊，用遊戲的原版材質 |
-| 放進遊戲 | 匯出模型檔，再自己放進材質包 | 匯出 `.mcpack`，或即時連動正在執行的遊戲 |
+| 放進遊戲 | 匯出模型檔，再自己放進材質包 | 匯出 `.mcpack` 放進 `mods/Tessera/resourcepacks/`，或即時連動正在執行的遊戲 |
 | 光線 | 畫面裡的模型明暗 | 遊戲裡的太陽和月亮、時間、天氣、光源方塊 |
 
-**複雜的模型或生物用 Blockbench 做**，再把 `.bbmodel` 匯入；**讓它變成真正能用的方塊就交給 Tessera Studio**：狀態、材質、光影和遊戲連動。
+**複雜的模型或生物用 Blockbench 做**，再匯入：先在 Blockbench 匯出成 Java 方塊/物品模型最完整，也可以直接匯入 `.bbmodel`（群組的旋轉不會保留）；**讓它變成真正能用的方塊就交給 Tessera Studio**：狀態、材質、光影和遊戲連動。
 
 ## 功能一覽
 

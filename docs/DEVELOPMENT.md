@@ -27,6 +27,8 @@ The released program needs the Microsoft Visual C++ Redistributable (x64): `MSVC
 | `src/BedrockVanilla.cpp` | reads vanilla textures from the installed Bedrock game |
 | `src/Manual.*.inc` | the manual text, one file per language |
 | `src/StudioStrings.inc` | interface strings (繁體中文, 简体中文, English) |
+| `src/WebExport.cpp`, `src/WebDialog.inc` | the web preview: one `.html` made from the baked result, and its dialog |
+| `src/web/viewer.html` | that page (its text, look and WebGL drawing); built into the program by `src/app.rc`. After changing it, touch `src/app.rc` |
 | `src/Updater.cpp` | in-app updating from GitHub releases |
 | `external/Tessera` | the Tessera mod (submodule): baking, pack formats, UI theme |
 
@@ -45,10 +47,11 @@ The full list is in the comment at the top of `src/main.cpp`. The most useful:
 | `--size <w>x<h>` | window client size |
 | `--shot <file.png>` (`--delay <ms>`) | save the window once baked, then quit |
 | `--script <file.txt>` | drive the program: `idle`, `wait <frames>`, `move x y`, `down l`, `up l`, `drag l x0 y0 x1 y1 [n]`, `wheel <d>`, `key <name> [ctrl\|shift]`, `type <text>`, `shot <file>`, `close` |
+| `--export-web <file.html>` | write the web preview once baked, then quit without showing a window (exit code 1 if it failed or there was nothing to show). `--web-blocks <a,b,...>`: only these Java blocks; `--web-flat`: the game's own pictures as plain colours |
 | `--dump-manual <folder>` | write the manual as Markdown (`manual.*.md`) |
 | `--update-feed <file.json>` | check for updates against a local release list instead of GitHub |
 
-Script and shot runs don't check for updates unless `--update-feed` is given.
+Script and shot runs don't check for updates unless `--update-feed` is given. They go on while the window is minimized.
 
 ## Manual
 
@@ -64,7 +67,7 @@ build/windows/x64/release/TesseraStudio.exe --dump-manual docs
 2. Zip `TesseraStudio-<version>-win-x64/` containing `TesseraStudio.exe`, `README.md`, `LICENSE`, `COPYING`, `THIRD_PARTY_NOTICES.md` and `docs/manual.*.md` as `TesseraStudio-<version>-win-x64.zip`.
 3. Tag `v<version>`, push, and create the GitHub release with the zip attached (`--prerelease` for alpha/beta versions).
 
-The in-app updater reads `https://api.github.com/repos/AFAlimru/Tessera-Studio/releases`, takes the newest release above the running version (prereleases only when the user allows them), downloads the asset ending in `-win-x64.zip`, replaces `TesseraStudio.exe` (the old file is renamed `TesseraStudio.old-*.exe` and removed on the next start) and refreshes `docs/` next to it. The release notes are shown as plain text in the update dialog, so keep them simple. Never test the updater with a byte-patched version string — build a real one, or the comparison won't match and it restarts forever.
+The in-app updater reads `https://api.github.com/repos/AFAlimru/Tessera-Studio/releases`, takes the newest release above the running version (prereleases only when the user allows them), downloads the asset ending in `-win-x64.zip`, replaces `TesseraStudio.exe` (the old file is renamed `TesseraStudio.old-*.exe` and removed on the next start) and refreshes `docs/` next to it. The release notes are shown in the update dialog with simple Markdown (`src/Markdown.cpp`): headings, lists, bold, code, quotes, links; tables and pictures are not drawn. Never test the updater with a byte-patched version string — build a real one, or the comparison won't match and it restarts forever.
 
 ## Screenshots
 

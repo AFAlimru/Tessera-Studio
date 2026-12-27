@@ -8,6 +8,9 @@
 //       --size <w>x<h>           window client size
 //       --shot <file.png>        save the window once baked, then quit
 //       --export <file.mcpack>   with --shot: also export the opened pack folder
+//       --export-web <file.html> write the web preview once baked, then quit (exit code 1 if it failed);
+//                                --web-blocks <a,b,...> only these Java blocks, --web-flat the game's own
+//                                pictures as plain colours
 //       --import <file.png>      import a texture (repeatable), then
 //       --add-block <java>=<tex> add a block (one texture on every side), then
 //       --delay <ms>             with --shot: wait at least this long first
@@ -17,6 +20,7 @@
 #include "StudioText.h"
 #include "BedrockVanilla.h"
 #include "PackKit.h"
+#include "Settings.h"
 
 #include "core/java/JavaPack.h"
 #include "ui/Fonts.h"
@@ -33,6 +37,7 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <fstream>
@@ -56,6 +61,7 @@ IDXGISwapChain*         gSwapChain{};
 ID3D11RenderTargetView* gTarget{};
 UINT                    gResizeW = 0, gResizeH = 0;
 StudioApp*              gApp{};
+bool                    gKeepWindow = false; // its place is remembered (not in test runs)
 
 std::string toUtf8(std::wstring const& w) {
     if (w.empty()) return {};
@@ -139,7 +145,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CLOSE:
         if (gApp && !gApp->requestClose()) return 0; // asked first
         break;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        if (WINDOWPLACEMENT wp{sizeof(wp)}; gApp && gKeepWindow && GetWindowPlacement(hwnd, &wp)) {
+            // (counted from the work area, not the screen: a taskbar on the left or at the top moves it)
+            if (MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mi))
+                OffsetRect(&wp.rcNormalPosition, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+            gApp->keepWindow(wp.rcNormalPosition, wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)));
+        }
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -230,7 +244,8 @@ ImGuiKey keyNamed(std::string const& n) {
     static std::map<std::string, ImGuiKey> const keys = {
         {"Left", ImGuiKey_LeftArrow}, {"Right", ImGuiKey_RightArrow}, {"Up", ImGuiKey_UpArrow},   {"Down", ImGuiKey_DownArrow},
         {"Esc", ImGuiKey_Escape},     {"Enter", ImGuiKey_Enter},      {"Delete", ImGuiKey_Delete}, {"Home", ImGuiKey_Home},
-        {"PageUp", ImGuiKey_PageUp},  {"PageDown", ImGuiKey_PageDown}, {"F5", ImGuiKey_F5},       {"Tab", ImGuiKey_Tab}};
+        {"PageUp", ImGuiKey_PageUp},  {"PageDown", ImGuiKey_PageDown}, {"F5", ImGuiKey_F5},       {"Tab", ImGuiKey_Tab},
+        {"F1", ImGuiKey_F1},          {"Backspace", ImGuiKey_Backspace}};
     if (auto it = keys.find(n); it != keys.end()) return it->second;
     if (n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z') return ImGuiKey(ImGuiKey_A + (n[0] - 'A'));
     return ImGuiKey_None;
@@ -239,7 +254,9 @@ ImGuiKey keyNamed(std::string const& n) {
 struct Args {
     std::optional<fs::path> open;
     std::optional<fs::path> shot;
-    std::optional<fs::path> exportTo;
+    std::optional<fs::path> exportTo, exportWeb;
+    std::string             webBlocks;
+    bool                    webFlat = false;
     std::string             select;
     bool                    check = false;
     std::string             tab, dialog, addBlock;
@@ -248,9 +265,11 @@ struct Args {
     int                     delayMs = 0;
     std::optional<fs::path> script;
     bool                    compare = false, noJava = false;
+    std::optional<fs::path> rules; // --rules <report file>
     std::optional<fs::path> scan, pbrImport, dumpManual;
     std::string             lang, updateFeed;
     int                     w = 1440, h = 900;
+    bool                    sized = false; // --size given
 };
 
 Args parseArgs() {
@@ -262,12 +281,16 @@ Args parseArgs() {
         auto next            = [&]() -> std::wstring { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
         if (s == L"--shot") a.shot = fs::path(next());
         else if (s == L"--export") a.exportTo = fs::path(next());
+        else if (s == L"--export-web") a.exportWeb = fs::path(next());
+        else if (s == L"--web-blocks") a.webBlocks = toUtf8(next());
+        else if (s == L"--web-flat") a.webFlat = true;
         else if (s == L"--select") a.select = toUtf8(next());
         else if (s == L"--check") a.check = true;
         else if (s == L"--tab") a.tab = toUtf8(next());
         else if (s == L"--delay") a.delayMs = _wtoi(next().c_str());
         else if (s == L"--script") a.script = fs::path(next());
         else if (s == L"--compare") a.compare = true;
+        else if (s == L"--rules") a.rules = fs::path(next());
         else if (s == L"--scan") a.scan = fs::path(next());
         else if (s == L"--pbr-import") a.pbrImport = fs::path(next());
         else if (s == L"--dump-manual") a.dumpManual = fs::path(next());
@@ -285,7 +308,7 @@ Args parseArgs() {
         else if (s == L"--update-feed") a.updateFeed = toUtf8(next());
         else if (s == L"--size") {
             std::wstring const v = next();
-            swscanf_s(v.c_str(), L"%dx%d", &a.w, &a.h);
+            a.sized = swscanf_s(v.c_str(), L"%dx%d", &a.w, &a.h) == 2;
         } else if (!s.starts_with(L"--")) a.open = fs::path(s);
     }
     LocalFree(argv);
@@ -296,6 +319,7 @@ Args parseArgs() {
 
 namespace tessera::studio {
 double compareWithBake(java::Assets const& pack, java::Assets const* jar, BedrockVanilla const* game);
+size_t checkRuleFiles(java::Assets const& pack, std::string& report);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
@@ -312,6 +336,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             ok = ok && bool(out);
         }
         return ok ? 0 : 1;
+    }
+    if (args.rules) { // <pack> --rules <report file>: the settings forms of its rule files, read and written back
+        OpenError     err{};
+        auto          pack = args.open ? openPack(*args.open, err) : std::nullopt;
+        std::string   report;
+        size_t const  bad = pack ? checkRuleFiles(*pack->assets, report) : 1;
+        std::ofstream(*args.rules, std::ios::binary) << report;
+        return bad ? 1 : 0;
     }
     if (args.compare) { // --compare <pack> [--nojava]: the editor's drawing against the bake, to the log
         OpenError err{};
@@ -338,16 +370,39 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     float      scale = float(dpi) / 96.f;
     RECT       rc{0, 0, LONG(float(args.w) * (args.shot || args.script ? 1.f : scale)), LONG(float(args.h) * (args.shot || args.script ? 1.f : scale))};
     AdjustWindowRectExForDpi(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Tessera Studio " STUDIO_WIDEN(TESSERA_STUDIO_VERSION), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-                                CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, instance, nullptr);
+    int  left = CW_USEDEFAULT, top = CW_USEDEFAULT;
+    bool maximised = false;
+    gKeepWindow    = !args.shot && !args.script && !args.exportWeb && !args.sized;
+    if (gKeepWindow) {
+        Settings const    kept = loadSettings();
+        MONITORINFO       mi{sizeof(mi)};
+        HMONITOR          on = nullptr;
+        if (kept.window) {
+            RECT const was{(*kept.window)[0], (*kept.window)[1], (*kept.window)[2], (*kept.window)[3]};
+            if (was.right > was.left && was.bottom > was.top && (on = MonitorFromRect(&was, MONITOR_DEFAULTTONULL))) rc = was, maximised = kept.windowMax;
+        }
+        bool const same = on != nullptr; // (its screen may be gone: then as on the first start)
+        if (!on) on = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        if (GetMonitorInfoW(on, &mi)) { // never larger than the screen has room for, and wholly on it
+            RECT const& a = mi.rcWork;
+            LONG const  w = std::min(rc.right - rc.left, a.right - a.left), h = std::min(rc.bottom - rc.top, a.bottom - a.top);
+            left = int(same ? std::clamp(rc.left, a.left, a.right - w) : a.left + (a.right - a.left - w) / 2);
+            top  = int(same ? std::clamp(rc.top, a.top, a.bottom - h) : a.top + (a.bottom - a.top - h) / 2);
+            rc   = {0, 0, w, h};
+        }
+    }
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Tessera Studio " STUDIO_WIDEN(TESSERA_STUDIO_VERSION), WS_OVERLAPPEDWINDOW, left,
+                                top, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, instance, nullptr);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
     if (!createDevice(hwnd)) {
         MessageBoxW(hwnd, L"Direct3D 11 could not start.", L"Tessera Studio", MB_ICONERROR);
         return 1;
     }
-    ShowWindow(hwnd, args.shot || args.script ? SW_SHOWNOACTIVATE : show);
-    UpdateWindow(hwnd);
+    bool const unseen = args.exportWeb && !args.shot && !args.script; // nothing to look at, and a minimised window would wait for ever
+    if (maximised && (show == SW_SHOWNORMAL || show == SW_SHOWDEFAULT || show == SW_SHOW)) show = SW_SHOWMAXIMIZED;
+    ShowWindow(hwnd, unseen ? SW_HIDE : args.shot || args.script ? SW_SHOWNOACTIVATE : show);
+    if (!unseen) UpdateWindow(hwnd);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -359,7 +414,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     }();
     std::error_code mkdirError;
     fs::create_directories(dataDir(), mkdirError);
-    io.IniFilename = args.shot || args.script ? nullptr : layoutIni.c_str();
+    io.IniFilename = args.shot || args.script || args.exportWeb ? nullptr : layoutIni.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigDockingTransparentPayload = false; // a dragged panel stays solid (see-through let the panels under it show through its picture)
     io.ConfigDockingWithShift          = true;  // plain drags use the studio's big drop zones; Shift shows ImGui's small targets
@@ -377,7 +432,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (!args.lang.empty()) app.reloadNames(); // init() loaded them in the settings' language
     if (args.open) app.openPath(*args.open);
     if (args.check) app.showTab("check");
-    if (!args.updateFeed.empty() || (!args.shot && !args.script)) app.checkForUpdates(args.updateFeed);
+    if (!args.updateFeed.empty() || (!args.shot && !args.script && !args.exportWeb)) app.checkForUpdates(args.updateFeed);
 
     ULONGLONG const started = GetTickCount64();
     std::vector<ScriptStep> script = args.script ? loadScript(*args.script) : std::vector<ScriptStep>{};
@@ -385,13 +440,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int                     scriptWait = 0;
     ImVec2                  scriptMouse{-1, -1};
     float           styleScale = 0;
+    RECT            lastClient{0, 0, args.w, args.h}; // the size before the window was minimized
     int   step       = 0; // test steps, each after the bake before it is done
     bool  selected   = args.select.empty() && args.import.empty() && args.addBlock.empty() && args.tab.empty() && args.dialog.empty() && !args.pick;
     int   settled    = 0;
     bool  done       = false;
+    int   exitCode   = 0;
+    ULONGLONG touchedAt = started; // the last message (mouse, keys, the window itself)
     while (!done) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            touchedAt = GetTickCount64();
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
@@ -401,7 +460,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             DestroyWindow(hwnd);
             continue;
         }
-        if (IsIconic(hwnd)) {
+        // Minimized: nothing to draw. A test run goes on at its last size instead: it must end by itself, and
+        // whoever sits at the computer may well put its window away.
+        bool const iconic = IsIconic(hwnd);
+        if (iconic && !args.shot && !args.script) {
             Sleep(30);
             continue;
         }
@@ -450,6 +512,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        if (iconic) ImGui::GetIO().DisplaySize = {float(lastClient.right), float(lastClient.bottom)};
         std::optional<fs::path> shotNow;
         if (!script.empty() && selected && !app.busy()) {
             ImGuiIO& sio = ImGui::GetIO();
@@ -480,7 +543,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 else if (st.op == "wait") scriptWait = std::max(1, std::stoi(st.a[0]));
                 else if (st.op == "idle") scriptWait = 3; // busy() holds the script until bakes and reloads are done
                 else if (st.op == "shot") {
-                    shotNow    = fs::path(st.a[0]);
+                    shotNow    = pathOf(st.a[0]);
                     scriptWait = 1;
                 }
             }
@@ -489,6 +552,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         ImGui::NewFrame();
         RECT client{};
         GetClientRect(hwnd, &client);
+        if (iconic) client = lastClient;
+        else lastClient = client;
         app.frame(float(client.right), float(client.bottom));
         ImGui::Render();
 
@@ -505,7 +570,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             if (args.exportTo && !app.exportTo(*args.exportTo)) tessera::ui::log::error("export failed");
             done = true;
         }
+        if (args.exportWeb && !app.busy() && selected && (!args.shot || done)) {
+            if (!app.exportWeb(*args.exportWeb, args.webBlocks, args.webFlat)) tessera::ui::log::error("web export failed"), exitCode = 1;
+            done = true;
+        }
         gSwapChain->Present(1, 0);
+        // Nobody at it and nothing going on: a few frames a second are enough. Any message wakes it at once.
+        if (gKeepWindow && !done && GetTickCount64() - touchedAt > 1000)
+            if (int const rest = app.restFor()) MsgWaitForMultipleObjectsEx(0, nullptr, DWORD(rest), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 
     app.shutdown();
@@ -515,5 +587,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     destroyDevice();
     DestroyWindow(hwnd);
     CoUninitialize();
-    return 0;
+    return exitCode;
 }

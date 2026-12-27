@@ -1,6 +1,7 @@
 #include "JavaModel.h"
 
 #include "BedrockVanilla.h"
+#include "core/JsonDepth.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@ int dirOf(float x, float y, float z) {
 }
 
 std::optional<Json> parseJson(std::string const& text) {
+    if (nestsTooDeep(text)) return std::nullopt;
     auto j = Json::parse(text, nullptr, false, true);
     if (j.is_discarded()) return std::nullopt;
     return j;
@@ -131,7 +133,35 @@ std::optional<std::string> Sources::readBlockstate(std::string const& javaBlock,
             if (from) *from = 2;
             return d;
         }
+    // A pack may bring only the models: the game draws them where the block's own states say, so does Studio.
+    // (A block the pack leaves alone keeps Studio's shape, in the game's own textures.)
+    if (pack)
+        if (auto d = java::readVanilla(nullptr, path))
+            if (auto bs = Blockstate::parse(*d)) {
+                auto const changes = [&](std::vector<Placement> const& ps) {
+                    return std::any_of(ps.begin(), ps.end(), [&](Placement const& p) { return packChanges(p.model); });
+                };
+                if (std::any_of(bs->variants.begin(), bs->variants.end(), [&](auto const& v) { return changes(v.second); }) ||
+                    std::any_of(bs->parts.begin(), bs->parts.end(), [&](auto const& p) { return changes(p.apply); })) {
+                    if (from) *from = 3;
+                    return d;
+                }
+            }
     return std::nullopt;
+}
+
+bool Sources::packChanges(std::string const& model) const {
+    std::string m = model;
+    for (int guard = 0; guard < 16 && !m.empty(); ++guard) {
+        int  from = 0;
+        auto text = readModel(m, &from);
+        if (!text) return false;
+        if (from == 1) return true;
+        auto const j = parseModel(*text);
+        if (!j.is_object()) return false;
+        m = j.value("parent", std::string{});
+    }
+    return false;
 }
 
 // ---- pictures ----
@@ -141,18 +171,27 @@ TextureStore::Entry const& TextureStore::get(std::string const& name) {
     if (it != mEntries.end()) return it->second;
     Entry e;
     if (name.starts_with("bedrock:")) {
-        if (mSources.game)
+        // The pack's own copy (painted in Studio, or any Bedrock pack override) before the game's.
+        if (mSources.pack)
+            if (auto d = mSources.pack->read(name.substr(8) + ".png"))
+                if (auto img = java::decodePng(*d)) e.image = std::move(*img), e.source = Pack;
+        if (e.source == None && mSources.game)
             if (auto img = mSources.game->image(name.substr(8))) e.image = std::move(*img), e.source = Game;
     } else {
         std::string const path = assetPath(name, "textures", ".png");
         if (mSources.pack)
             if (auto d = mSources.pack->read(path))
                 if (auto img = java::decodePng(*d)) e.image = std::move(*img), e.source = Pack;
+        if (e.source == None && mSources.pack) // the pack's Bedrock picture of it comes before Java's vanilla one, as in the bake
+            if (auto img = packBedrockTexture(*mSources.pack, name)) e.image = std::move(*img), e.source = Pack;
         if (e.source == None && mSources.jar)
             if (auto d = mSources.jar->read(path))
                 if (auto img = java::decodePng(*d)) e.image = std::move(*img), e.source = Jar;
         if (e.source == None && mSources.game && name.find(':') == std::string::npos)
             if (auto img = mSources.game->texture(name)) e.image = std::move(*img), e.source = Game;
+        // Java pictures of one colour all over (nothing to see in the first): Bedrock has none of them.
+        if (e.source == None && (name == "block/redstone_dust_overlay" || name == "block/lightning_rod_on"))
+            e.image = {16, 16, std::vector<uint32_t>(256, name == "block/lightning_rod_on" ? 0xFFFFFFFFu : 0u)}, e.source = Jar;
     }
     return mEntries.emplace(name, std::move(e)).first->second;
 }
@@ -179,6 +218,7 @@ void TextureStore::forget(std::string const& name) { mEntries.erase(name); }
 // ---- models ----
 
 std::string Model::resolve(std::string ref) const {
+    if (!ref.starts_with("#") && textures.contains(ref)) ref.insert(ref.begin(), '#'); // Java takes the key without its '#' too
     for (int guard = 0; guard < 16 && ref.starts_with("#"); ++guard) {
         auto it = textures.find(ref.substr(1));
         if (it == textures.end()) return {};
@@ -186,6 +226,80 @@ std::string Model::resolve(std::string ref) const {
     }
     if (ref.starts_with("#")) return {};
     return normalName(ref);
+}
+
+namespace {
+bool asNumber(Json& v) {
+    if (v.is_number()) return true;
+    if (v.is_string()) {
+        std::string const& s   = v.get_ref<std::string const&>();
+        char*              end = nullptr;
+        double const       d   = std::strtod(s.c_str(), &end);
+        if (end != s.c_str() && *end == 0 && std::isfinite(d)) {
+            if (d == std::floor(d) && std::abs(d) < 1e9) v = int(d);
+            else v = d;
+            return true;
+        }
+    }
+    return false;
+}
+bool asNumbers(Json& v, size_t n) {
+    return v.is_array() && v.size() == n && std::all_of(v.begin(), v.end(), asNumber);
+}
+void keepNumber(Json& in, char const* key) {
+    if (auto it = in.find(key); it != in.end() && !asNumber(*it)) in.erase(it);
+}
+void keepNumbers(Json& in, char const* key, size_t n) {
+    if (auto it = in.find(key); it != in.end() && !asNumbers(*it, n)) in.erase(it);
+}
+void keepText(Json& in, char const* key) {
+    if (auto it = in.find(key); it != in.end() && !it->is_string()) {
+        if (it->is_number() || it->is_boolean()) *it = it->dump();
+        else in.erase(it);
+    }
+}
+} // namespace
+
+Json parseModel(std::string const& text) {
+    Json j = nestsTooDeep(text) ? Json() : Json::parse(text, nullptr, false, true);
+    if (!j.is_object()) return Json();
+    if (auto p = j.find("parent"); p != j.end() && !p->is_string()) j.erase(p);
+    if (auto t = j.find("textures"); t != j.end() && !t->is_object()) j.erase(t);
+    auto els = j.find("elements");
+    if (els == j.end()) return j;
+    if (!els->is_array()) {
+        j.erase(els);
+        return j;
+    }
+    for (auto it = els->begin(); it != els->end();) it = it->is_object() ? it + 1 : els->erase(it);
+    for (auto& e : *els) {
+        if (!e.contains("from") || !asNumbers(e["from"], 3)) e["from"] = {0, 0, 0};
+        if (!e.contains("to") || !asNumbers(e["to"], 3)) e["to"] = {16, 16, 16};
+        keepText(e, "name");
+        if (auto r = e.find("rotation"); r != e.end()) {
+            if (!r->is_object()) e.erase(r);
+            else {
+                keepNumbers(*r, "origin", 3);
+                if (auto a = r->find("axis"); a != r->end() && !a->is_string()) r->erase(a);
+                keepNumber(*r, "angle");
+                if (auto s = r->find("rescale"); s != r->end() && !s->is_boolean()) r->erase(s);
+            }
+        }
+        auto fs = e.find("faces");
+        if (fs == e.end()) continue;
+        if (!fs->is_object()) {
+            *fs = Json::object();
+            continue;
+        }
+        for (auto it = fs->begin(); it != fs->end();) it = it->is_object() ? std::next(it) : fs->erase(it);
+        for (auto& f : *fs) {
+            keepText(f, "texture");
+            keepNumbers(f, "uv", 4);
+            keepNumber(f, "rotation");
+            keepNumber(f, "tintindex");
+        }
+    }
+    return j;
 }
 
 Model loadModel(Sources const& sources, std::string const& name) {
@@ -199,11 +313,12 @@ Model loadModel(Sources const& sources, std::string const& name) {
             if (!cur.starts_with("builtin/")) m.missing = cur;
             break;
         }
-        auto j = parseJson(*text);
-        if (!j || !j->is_object()) {
+        Json const doc = parseModel(*text);
+        if (!doc.is_object()) {
             m.missing = cur;
             break;
         }
+        Json const* const j = &doc;
         m.chain.push_back(cur);
         m.found = true;
         if (auto t = j->find("textures"); t != j->end() && t->is_object())
@@ -250,22 +365,35 @@ Model loadModel(Sources const& sources, std::string const& name) {
 // ---- blockstates ----
 
 Json Placement::toJson() const {
-    Json j = {{"model", model.find(':') == std::string::npos ? "minecraft:" + model : model}};
-    if (x) j["x"] = x;
-    if (y) j["y"] = y;
-    if (uvlock) j["uvlock"] = true;
-    if (weight != 1) j["weight"] = weight;
+    Json            j   = written.is_object() ? written : Json::object(); // only what was changed is written anew
+    Placement const was = fromJson(j);
+    if (was.model != model || !j.contains("model")) j["model"] = model.find(':') == std::string::npos ? "minecraft:" + model : model;
+    auto set = [&](char const* key, bool same, bool plain, Json value) {
+        if (same) return;
+        if (plain) j.erase(key);
+        else j[key] = std::move(value);
+    };
+    set("x", was.x == x, x == 0, x);
+    set("y", was.y == y, y == 0, y);
+    set("uvlock", was.uvlock == uvlock, !uvlock, true);
+    set("weight", was.weight == weight, weight == 1, weight);
     return j;
 }
 
 Placement Placement::fromJson(Json const& j) {
     Placement p;
     if (!j.is_object()) return p;
-    p.model  = normalName(j.value("model", std::string{}));
-    p.x      = ((j.value("x", 0) % 360) + 360) % 360;
-    p.y      = ((j.value("y", 0) % 360) + 360) % 360;
-    p.uvlock = j.value("uvlock", false);
-    p.weight = j.value("weight", 1);
+    // a value of another type (text, say) counts as not written, as in the bake: value() would throw
+    auto const number = [&](char const* key, int fallback) {
+        auto const it = j.find(key);
+        return it != j.end() && it->is_number() ? it->get<int>() : fallback;
+    };
+    if (auto const m = j.find("model"); m != j.end() && m->is_string()) p.model = normalName(m->get<std::string>());
+    p.x = ((number("x", 0) % 360) + 360) % 360;
+    p.y = ((number("y", 0) % 360) + 360) % 360;
+    if (auto const u = j.find("uvlock"); u != j.end() && u->is_boolean()) p.uvlock = u->get<bool>();
+    p.weight  = number("weight", 1);
+    p.written = j;
     return p;
 }
 
@@ -339,12 +467,18 @@ std::optional<Blockstate> Blockstate::parse(std::string const& text) {
     auto j = parseJson(text);
     if (!j || !j->is_object()) return std::nullopt;
     Blockstate b;
+    b.written     = *j;
+    b.hadVariants = j->contains("variants");
+    b.written.erase("variants");
     if (auto v = j->find("variants"); v != j->end() && v->is_object())
         for (auto const& [k, val] : v->items()) b.variants.emplace_back(k == "normal" ? std::string{} : k, placementsOf(val));
     if (auto mp = j->find("multipart"); mp != j->end() && mp->is_array()) {
         b.multipart = true;
+        b.written.erase("multipart");
+        if (j->contains("variants")) b.written["variants"] = (*j)["variants"]; // (not used, but the author's)
         for (auto const& part : *mp) {
             Part p;
+            if (part.is_object()) p.written = part, p.written.erase("when"), p.written.erase("apply");
             if (auto w = part.find("when"); w != part.end()) p.when = *w;
             if (auto a = part.find("apply"); a != part.end()) p.apply = placementsOf(*a);
             b.parts.push_back(std::move(p));
@@ -354,18 +488,22 @@ std::optional<Blockstate> Blockstate::parse(std::string const& text) {
 }
 
 Json Blockstate::toJson() const {
+    Json out = written.is_object() ? written : Json::object();
     if (multipart) {
         Json a = Json::array();
         for (auto const& p : parts) {
-            Json part = {{"apply", placementsJson(p.apply)}};
+            Json part = p.written.is_object() ? p.written : Json::object();
+            part["apply"] = placementsJson(p.apply);
             if (!p.when.is_null()) part["when"] = p.when;
             a.push_back(part);
         }
-        return {{"multipart", a}};
+        out["multipart"] = a;
+        return out;
     }
     Json v = Json::object();
     for (auto const& [k, ps] : variants) v[k] = placementsJson(ps);
-    return {{"variants", v}};
+    if (hadVariants || !v.empty()) out["variants"] = v; // (not added to a file that has none)
+    return out;
 }
 
 int Blockstate::variantFor(State const& state) const {
@@ -407,9 +545,21 @@ BlockStates const& statesOf(std::string const& javaBlock) {
     auto const& m = java::mappings();
     if (auto it = m.find(javaBlock); it != m.end()) {
         bool const hasProps = std::any_of(it->second.begin(), it->second.end(), [](auto const& e) { return !e.first.empty(); });
+        // The table goes back to old versions of Java: only the newest set of properties is a state of today
+        // (a jigsaw had "facing" once, now "orientation"; no blockstate file answers to the old one).
+        auto properties = [](State const& s) {
+            std::string names;
+            for (auto const& [k, v] : s) names += k + ",";
+            return names;
+        };
+        std::string today;
+        int         newest = -1;
+        for (auto const& [key, bed] : it->second)
+            if (!key.empty() && bed.dataVersion > newest) newest = bed.dataVersion, today = properties(parseKey(key));
         for (auto const& [key, bed] : it->second) {
             if (hasProps && key.empty()) continue;
             State s = parseKey(key);
+            if (hasProps && properties(s) != today) continue;
             bs.all.push_back(s);
             for (auto const& [k, v] : s) {
                 auto p = std::find_if(bs.props.begin(), bs.props.end(), [&](auto const& e) { return e.first == k; });
@@ -424,7 +574,7 @@ BlockStates const& statesOf(std::string const& javaBlock) {
         if (!bs.all.empty()) bs.defaults = bs.all.front();
         if (auto d = it->second.find(""); d != it->second.end() && hasProps)
             for (auto const& [key, bed] : it->second)
-                if (!key.empty() && bed.states == d->second.states) {
+                if (!key.empty() && bed.states == d->second.states && properties(parseKey(key)) == today) {
                     bs.defaults = parseKey(key);
                     break;
                 }
@@ -447,6 +597,10 @@ std::pair<std::string, State> bedrockStateOf(std::string const& javaBlock, State
     if (s == it->second.end()) return {};
     State bs;
     for (auto const& [k, v] : parseKey(s->second.states)) bs[normalName(k)] = v;
+    // Bedrock has one direction for two of Java's on a floor or ceiling, and the table swaps on and off to keep
+    // the handle's side. A pack shows power, so the rules go by that (Tessera's kAgree): so does the lookup.
+    if (javaBlock == "lever")
+        if (auto p = state.find("powered"); p != state.end()) bs["open_bit"] = p->second;
     return {s->second.name, bs};
 }
 
@@ -464,11 +618,26 @@ uint32_t tintFor(std::string const& b, State const& state) {
     }
     if (b == "birch_leaves") return 0x80A755;
     if (b == "spruce_leaves") return 0x619961;
+    if (b == "cherry_leaves" || b == "pale_oak_leaves" || b == "azalea_leaves" || b == "flowering_azalea_leaves") return 0xFFFFFF;
     if (has("leaves") || b == "vine") return 0x48B518;
     if (has("water") || b == "bubble_column") return 0x3F76E4;
     if (b == "lily_pad") return 0x208030;
-    if (has("stem")) return 0xE0C71C;
-    return 0x91BD59; // grass
+    if (b == "melon_stem" || b == "pumpkin_stem") { // from green to yellow as it grows
+        int const age = state.contains("age") ? std::atoi(state.at("age").c_str()) : 0;
+        return uint32_t(age * 32 << 16 | (255 - age * 8) << 8 | age * 4);
+    }
+    if (b.starts_with("attached_")) return 0xE0C71C;
+    if (b.ends_with("_banner")) { // the cloth's dye (Java's DyeColor)
+        static std::map<std::string, uint32_t> const dyes = {
+            {"white", 0xF9FFFE},      {"orange", 0xF9801D}, {"magenta", 0xC74EBD}, {"light_blue", 0x3AB3DA}, {"yellow", 0xFED83D}, {"lime", 0x80C71F},
+            {"pink", 0xF38BAA},       {"gray", 0x474F52},   {"light_gray", 0x9D9D97}, {"cyan", 0x169C9C},    {"purple", 0x8932B8}, {"blue", 0x3C44AA},
+            {"brown", 0x835432},      {"green", 0x5E7C16},  {"red", 0xB02E26},     {"black", 0x1D1D21}};
+        auto it = dyes.find(b.substr(0, b.size() - (b.ends_with("_wall_banner") ? 12 : 7)));
+        return it == dyes.end() ? 0xFFFFFF : it->second;
+    }
+    if (b == "leaf_litter") return 0xA37546; // dry foliage
+    if (has("grass") || has("fern") || b == "sugar_cane" || b == "bush" || b == "pink_petals" || b == "wildflowers") return 0x91BD59;
+    return b.empty() ? 0x91BD59 : 0xFFFFFF; // a model by itself: grass; Java tints no other block
 }
 
 Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Placement> const& placements, std::string const& javaBlock,
@@ -513,7 +682,6 @@ Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Pl
                 auto const n = placeRotate({float(kDir[fi][0]), float(kDir[fi][1]), float(kDir[fi][2])}, xs, ys, true);
                 int        dir = el.rotated && el.angle != 0 ? -1 : dirOf(n[0], n[1], n[2]);
                 std::array<float, 4> uv = face->hasUv ? face->uv : defaultUv(fi, el.from, el.to);
-                // uvlock is not applied: Tessera's bake does not apply it either, and this view shows what the game shows.
                 std::array<std::array<float, 2>, 4> const uvc{{{uv[0], uv[1]}, {uv[2], uv[1]}, {uv[2], uv[3]}, {uv[0], uv[3]}}};
                 int const                                 rot = ((face->rotation / 90) % 4 + 4) % 4;
                 Quad                                      q;
@@ -523,7 +691,11 @@ Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Pl
                 q.tint = face->tint >= 0 ? tint : 0xFFFFFF;
                 for (size_t v = 0; v < 4; ++v) {
                     for (size_t a = 0; a < 3; ++a) q.p[v * 3 + a] = corners[v][a] / 16.f;
-                    auto const& c  = uvc[(v + 4 - size_t(rot)) % 4]; // "rotation" turns the texture clockwise
+                    auto c = uvc[(v + 4 - size_t(rot)) % 4]; // "rotation" turns the texture clockwise
+                    if (pl.uvlock && (xs || ys)) { // by the baker's own rule, so both agree
+                        auto const locked = java::lockedUv(fi, xs * 90, ys * 90, c[0], c[1]);
+                        c = {float(locked.first), float(locked.second)};
+                    }
                     q.uv[v * 2]     = c[0] / 16.f;
                     q.uv[v * 2 + 1] = c[1] / 16.f;
                 }
@@ -549,6 +721,7 @@ Drawn drawBedrockCube(BedrockVanilla const* game, TextureStore& store, std::stri
         Quad              q;
         q.tex = entry.image.empty() ? nullptr : &entry.image;
         q.dir = fi;
+        if (javaBlock.ends_with("_leaves")) q.tint = tintFor(javaBlock, {}); // grey in the file, coloured by the game
         static constexpr float uv[8] = {0, 0, 1, 0, 1, 1, 0, 1};
         for (size_t v = 0; v < 4; ++v) {
             for (size_t a = 0; a < 3; ++a) q.p[v * 3 + a] = c[v][a] / 16.f;

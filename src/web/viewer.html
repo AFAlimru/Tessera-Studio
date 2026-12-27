@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<!--
+  Made with Tessera Studio (File > Export web preview): one file, no server, no network, no libraries.
+
+  This is also the page's source (src/web/viewer.html, built into the program by src/app.rc). WebExport.cpp fills
+  in the three marks: the title, the hashes of the script and the style (only those two may run) and the data.
+  The data is base64 of zlib-packed bytes: a u32 length and that much JSON, the pictures, the face shapes, the
+  meshes. See Builder::payload in WebExport.cpp and unpack() below.
+
+  Everything that comes from the pack is untrusted: it is only ever put on the page as text (textContent).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="@CSP@">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>@TITLE@</title>
+<style>
+:root {
+  --ground: #18141f; --panel: #313233; --panel-hi: #4e4f51; --panel-lo: #1e1e1f; --edge: #000;
+  --ink: #fff; --dim: #cfcfd1; --btn: #48494a; --btn-hover: #5a5b5c; --go: #367b22; --go-hi: #4d9e33; --go-lo: #1d4d13;
+  --sun: #ffb15c; --view: #1c1d20;
+  color-scheme: dark;
+  scrollbar-color: #8b8b8b #1e1e1f;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  background: var(--ground); color: var(--ink);
+  font: 15px/1.5 "Segoe UI", system-ui, -apple-system, "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", sans-serif;
+}
+:lang(zh-Hans) body, body:lang(zh-Hans) { font-family: "Segoe UI", system-ui, -apple-system, "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button, select, input[type="range"], .row { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+canvas { display: block; }
+.pixel { image-rendering: crisp-edges; image-rendering: pixelated; }
+
+.panel { background: var(--panel); border: 2px solid var(--edge); box-shadow: inset 2px 2px 0 var(--panel-hi), inset -2px -2px 0 var(--panel-lo); }
+.btn {
+  min-height: 40px; min-width: 40px; padding: 6px 12px 9px;
+  background: var(--btn); border: 2px solid var(--edge); border-radius: 0;
+  box-shadow: inset 2px 2px 0 #6a6b6d, inset 0 -4px 0 var(--panel-lo);
+}
+.btn:hover { background: var(--btn-hover); }
+.btn:active { box-shadow: inset 2px 2px 0 var(--panel-lo); }
+
+header { display: flex; align-items: center; gap: 14px; padding: 10px 14px; background: #0f0c14; border-bottom: 2px solid var(--edge); }
+#icon { width: 48px; height: 48px; flex: none; border: 2px solid var(--edge); }
+.about { flex: 1; min-width: 0; }
+h1 { margin: 0; font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere; }
+#desc {
+  margin: 2px 0 0; color: var(--dim); font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-line;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+select { min-height: 40px; padding: 4px 8px; background: #000; border: 2px solid #a0a0a0; border-radius: 0; max-width: 100%; }
+
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 12px; padding: 12px; }
+#side { display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px; }
+.tabs { display: flex; gap: 6px; }
+.tabs .btn { flex: 1; }
+.btn[aria-selected="true"], .btn[aria-pressed="true"] { background: var(--go); box-shadow: inset 2px 2px 0 var(--go-hi), inset 0 -4px 0 var(--go-lo); }
+.search { display: flex; gap: 8px; }
+.search input { flex: 1; min-width: 0; min-height: 40px; padding: 6px 10px; background: #000; border: 2px solid #a0a0a0; border-radius: 0; }
+#count { color: var(--dim); font-size: .85rem; }
+#list { flex: 1; min-height: 0; overflow: auto; background: #242425; border: 2px solid var(--edge); }
+.row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; min-height: 48px; content-visibility: auto; contain-intrinsic-size: auto 48px; }
+.row:hover { background: #3a3b3d; }
+.row[aria-selected="true"] { background: var(--go); }
+.row canvas { width: 38px; height: 38px; flex: none; }
+.row div { min-width: 0; }
+.row b { display: block; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.row span { display: block; color: var(--dim); font-size: .8rem; line-height: 1.25; overflow-wrap: anywhere; }
+.row[aria-selected="true"] span { color: #fff; }
+.none { padding: 14px; color: var(--dim); }
+
+#stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; }
+#view { position: relative; flex: 1; min-height: 200px; background: var(--view); border: 2px solid var(--edge); overflow: hidden; }
+#gl { width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#gl:active { cursor: grabbing; }
+#gl:focus-visible { outline-offset: -4px; }
+#item { position: absolute; inset: 0; margin: auto; width: min(70%, 320px); aspect-ratio: 1; object-fit: contain; }
+.tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+#hint, #note { position: absolute; left: 12px; right: 12px; margin: 0; text-align: center; pointer-events: none; }
+#hint { bottom: 8px; color: #fff; font-size: .85rem; text-shadow: 0 0 2px #000, 0 0 4px #000, 0 1px 2px #000; }
+#note { top: 45%; }
+#note span { background: #000c; padding: 6px 12px; }
+#panel { padding: 12px 16px 14px; max-height: 45%; overflow: auto; flex: none; }
+h2 { margin: 0; font-size: 1.15rem; line-height: 1.3; overflow-wrap: anywhere; }
+#id { color: var(--dim); font-family: Consolas, ui-monospace, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+#states { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 10px; }
+#states:empty { display: none; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+legend, .label { padding: 0; color: var(--dim); font-size: .85rem; margin-bottom: 3px; display: block; }
+.seg { display: flex; flex-wrap: wrap; }
+.seg label { position: relative; }
+.seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.seg span { display: block; min-width: 40px; padding: 6px 12px 9px; text-align: center; background: var(--btn); border: 2px solid var(--edge); margin-right: -2px; box-shadow: inset 2px 2px 0 #6a6b6d, inset 0 -4px 0 var(--panel-lo); }
+.seg label:hover span { background: var(--btn-hover); }
+.seg input:checked + span { background: var(--go); box-shadow: inset 2px 2px 0 var(--go-hi), inset 0 -4px 0 var(--go-lo); }
+.seg input:focus-visible + span { outline: 3px solid var(--sun); outline-offset: 2px; position: relative; z-index: 1; }
+.slide { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.slide input { width: min(220px, 46vw); height: 32px; accent-color: #6cc349; }
+.slide output { min-width: 2.2em; font-weight: 600; font-variant-numeric: tabular-nums; }
+footer { padding: 6px 14px 8px; color: var(--dim); font-size: .8rem; background: #0f0c14; border-top: 2px solid var(--edge); }
+#pick, #close { display: none; }
+
+@media (max-width: 820px) {
+  html, body { height: auto; min-height: 100%; }
+  header { flex-wrap: wrap; gap: 10px; }
+  .about { flex-basis: 60%; }
+  main { display: block; padding: 10px; }
+  #view { flex: none; height: min(62vh, 100vw); }
+  #panel { max-height: none; }
+  #pick { display: block; width: 100%; background: var(--go); box-shadow: inset 2px 2px 0 var(--go-hi), inset 0 -4px 0 var(--go-lo); }
+  #close { display: block; }
+  #side { display: none; }
+  #side.open { display: flex; position: fixed; inset: 0; z-index: 5; border: 0; }
+  .seg span { padding-block: 9px 12px; }
+}
+@media (max-height: 560px) and (min-width: 821px) {
+  html, body { height: auto; min-height: 100%; }
+  #list { max-height: 70vh; }
+  #view { flex: none; height: 80vh; }
+  #panel { max-height: none; }
+}
+@media (forced-colors: active) {
+  .seg input:checked + span, .row[aria-selected="true"], .btn[aria-selected="true"] { outline: 3px solid Highlight; outline-offset: -3px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <canvas id="icon" class="pixel" hidden></canvas>
+  <div class="about">
+    <h1 id="title" dir="auto"></h1>
+    <p id="desc" dir="auto" hidden></p>
+  </div>
+  <select id="lang">
+    <option value="en" lang="en">English</option>
+    <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+    <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+  </select>
+</header>
+<main>
+  <section id="side" class="panel">
+    <div class="tabs" id="tabs" role="tablist" hidden>
+      <button type="button" class="btn" role="tab" id="tab0" aria-controls="list"></button>
+      <button type="button" class="btn" role="tab" id="tab1" aria-controls="list"></button>
+    </div>
+    <div class="search">
+      <input type="search" id="search" autocomplete="off" spellcheck="false">
+      <button type="button" class="btn" id="close"></button>
+    </div>
+    <div id="count" role="status"></div>
+    <div id="list" role="listbox" tabindex="0"></div>
+  </section>
+  <section id="stage">
+    <button type="button" class="btn" id="pick" aria-haspopup="dialog"></button>
+    <div id="view">
+      <canvas id="gl" tabindex="0" role="img"></canvas>
+      <canvas id="item" class="pixel" role="img" hidden></canvas>
+      <p id="note" role="status"><span id="noteText">Loading…</span></p>
+      <div class="tools">
+        <button type="button" class="btn" id="zoomIn">+</button>
+        <button type="button" class="btn" id="zoomOut">&minus;</button>
+        <button type="button" class="btn" id="reset"></button>
+      </div>
+      <p id="hint"></p>
+    </div>
+    <div id="panel" class="panel">
+      <h2 id="name"></h2>
+      <div id="id"></div>
+      <div id="states"></div>
+    </div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<noscript><p>This page needs JavaScript to draw the blocks.</p></noscript>
+<script type="application/octet-stream" id="data">@DATA@</script>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // ---- words -------------------------------------------------------------------------------------------------
+
+  const LANGS = ["zh-Hant", "zh-Hans", "en"]; // the order names come in
+  const WORDS = { // [繁體中文, 简体中文, English]
+    blocks: ["方塊", "方块", "Blocks"],
+    items: ["物品", "物品", "Items"],
+    search: ["搜尋名稱或 id", "搜索名称或 id", "Search by name or id"],
+    language: ["語言", "语言", "Language"],
+    found: ["{} 個", "{} 个", "{} shown"],
+    nothing: ["沒有符合的項目。", "没有符合的项目。", "Nothing matches."],
+    empty: ["這個材質包沒有可以在這裡顯示的方塊。", "这个资源包没有可以在这里显示的方块。", "This pack has no blocks that can be shown here."],
+    choose: ["選擇方塊", "选择方块", "Choose a block"],
+    close: ["關閉", "关闭", "Close"],
+    zoomIn: ["放大", "放大", "Zoom in"],
+    zoomOut: ["縮小", "缩小", "Zoom out"],
+    reset: ["重設視角", "重置视角", "Reset view"],
+    hint: ["拖曳旋轉，滾輪或雙指縮放", "拖动旋转，滚轮或双指缩放", "Drag to turn, wheel or pinch to zoom"],
+    canvas: ["{} 的 3D 預覽。方向鍵旋轉，加減鍵縮放，0 重設。", "{} 的 3D 预览。方向键旋转，加减键缩放，0 重置。", "3D view of {}. Arrow keys turn it, plus and minus zoom, 0 resets."],
+    variant: ["變化（遊戲依位置挑選）", "变化（游戏按位置挑选）", "Variant (the game picks one by place)"],
+    left: ["材質包沒有改這個狀態，遊戲照原樣顯示。", "资源包没有改这个状态，游戏按原样显示。", "The pack leaves this state as the game has it."],
+    loading: ["載入中…", "加载中…", "Loading…"],
+    noGl: ["這個瀏覽器不能顯示 3D（沒有 WebGL）。", "这个浏览器不能显示 3D（没有 WebGL）。", "This browser cannot show 3D (no WebGL)."],
+    old: ["這個瀏覽器太舊，無法開啟這個頁面。請更新 Chrome、Edge 或 Firefox。", "这个浏览器太旧，无法打开这个页面。请更新 Chrome、Edge 或 Firefox。", "This browser is too old for this page. Please update Chrome, Edge or Firefox."],
+    broken: ["這個頁面的資料讀不出來，檔案可能不完整。", "这个页面的数据读不出来，文件可能不完整。", "The data in this page cannot be read; the file may be incomplete."],
+    made: ["以 Tessera Studio {} 製作。非 Minecraft 官方產品，未經 Mojang 或 Microsoft 核准，亦與其無關。", "由 Tessera Studio {} 制作。非 Minecraft 官方产品，未经 Mojang 或 Microsoft 批准，也与其无关。", "Made with Tessera Studio {}. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft."],
+    vanilla: ["部分面使用遊戲原本的圖片（© Mojang）。", "部分面使用游戏原本的图片（© Mojang）。", "Some faces use the game's own pictures (© Mojang)."],
+    flat: ["遊戲原本的圖片以單一顏色代替。", "游戏原本的图片以单一颜色代替。", "The game's own pictures are shown as plain colours."],
+  };
+  // Block states in Chinese; English shows the id's own words. What is not here shows as it is.
+  const PROPS = {
+    age: ["生長階段", "生长阶段"], attached: ["已連接", "已连接"], attachment: ["附著", "附着"], axis: ["軸向", "轴向"], bites: ["吃掉幾口", "吃掉几口"], bottom: ["底部", "底部"],
+    candles: ["蠟燭數", "蜡烛数"], charges: ["充能", "充能"], cracked: ["裂開", "裂开"], delay: ["延遲", "延迟"], distance: ["距離", "距离"], down: ["下", "下"], east: ["東", "东"],
+    eggs: ["蛋數", "蛋数"], enabled: ["啟用", "启用"], extended: ["伸出", "伸出"], eye: ["終界之眼", "末影之眼"], face: ["附著面", "附着面"], facing: ["朝向", "朝向"], flower_amount: ["花數", "花数"],
+    half: ["上下半", "上下半"], hanging: ["懸掛", "悬挂"], has_book: ["有書", "有书"], has_record: ["有唱片", "有唱片"], hatch: ["孵化階段", "孵化阶段"], hinge: ["鉸鏈", "铰链"], honey_level: ["蜂蜜量", "蜂蜜量"],
+    in_wall: ["在牆中", "在墙中"], instrument: ["音色", "音色"], inverted: ["反相", "反相"], layers: ["層數", "层数"], leaves: ["葉片", "叶片"], level: ["量", "量"], lit: ["點亮", "点亮"], locked: ["鎖定", "锁定"],
+    mode: ["模式", "模式"], moisture: ["濕度", "湿度"], north: ["北", "北"], note: ["音高", "音高"], occupied: ["有人", "有人"], open: ["打開", "打开"], orientation: ["方向", "方向"], part: ["部位", "部位"],
+    persistent: ["不凋落", "不凋落"], pickles: ["海鞘數", "海泡菜数"], power: ["訊號強度", "信号强度"], powered: ["通電", "通电"], rotation: ["旋轉", "旋转"], segment_amount: ["片數", "片数"], shape: ["形狀", "形状"],
+    short: ["短臂", "短臂"], signal_fire: ["訊號火", "信号火"], snowy: ["積雪", "积雪"], south: ["南", "南"], stage: ["階段", "阶段"], tilt: ["傾斜", "倾斜"], triggered: ["已觸發", "已触发"], type: ["類型", "类型"],
+    unstable: ["不穩定", "不稳定"], up: ["上", "上"], vertical_direction: ["尖端朝向", "尖端朝向"], thickness: ["粗細", "粗细"], waterlogged: ["含水", "含水"], west: ["西", "西"], berries: ["漿果", "浆果"], crafting: ["合成中", "合成中"],
+    conditional: ["條件", "条件"], dusted: ["刷掉多少", "刷掉多少"], sculk_sensor_phase: ["感測階段", "感测阶段"], bloom: ["綻放", "绽放"],
+  };
+  const VALUES = {
+    true: ["是", "是"], false: ["否", "否"], north: ["北", "北"], south: ["南", "南"], east: ["東", "东"], west: ["西", "西"], up: ["上", "上"], down: ["下", "下"], x: ["X（東西）", "X（东西）"], y: ["Y（上下）", "Y（上下）"], z: ["Z（南北）", "Z（南北）"],
+    top: ["上", "上"], bottom: ["下", "下"], upper: ["上半", "上半"], lower: ["下半", "下半"], double: ["雙層", "双层"], left: ["左", "左"], right: ["右", "右"], single: ["單個", "单个"], straight: ["直的", "直的"],
+    inner_left: ["內角（左）", "内角（左）"], inner_right: ["內角（右）", "内角（右）"], outer_left: ["外角（左）", "外角（左）"], outer_right: ["外角（右）", "外角（右）"], none: ["無", "无"], side: ["側面", "侧面"], low: ["矮", "矮"], tall: ["高", "高"],
+    floor: ["地上", "地上"], ceiling: ["天花板", "天花板"], wall: ["牆上", "墙上"], single_wall: ["單面牆", "单面墙"], double_wall: ["兩面牆", "两面墙"], compare: ["比較", "比较"], subtract: ["相減", "相减"], head: ["頭", "头"], foot: ["腳", "脚"],
+    north_south: ["南北", "南北"], east_west: ["東西", "东西"], ascending_north: ["往北上坡", "往北上坡"], ascending_south: ["往南上坡", "往南上坡"], ascending_east: ["往東上坡", "往东上坡"], ascending_west: ["往西上坡", "往西上坡"],
+    north_east: ["東北彎", "东北弯"], north_west: ["西北彎", "西北弯"], south_east: ["東南彎", "东南弯"], south_west: ["西南彎", "西南弯"], normal: ["一般", "一般"], sticky: ["黏性", "黏性"], small: ["小", "小"], large: ["大", "大"], partial: ["部分", "部分"], full: ["全部", "全部"],
+    inactive: ["未啟動", "未启动"], active: ["啟動", "启动"], cooldown: ["冷卻", "冷却"], unstable: ["不穩定", "不稳定"],
+  };
+  let lang = 2;
+  const fill = (text, v) => text.replace("{}", () => v);
+  const say = (key, v = "") => fill(WORDS[key][lang], v);
+  const words = (id) => id.charAt(0).toUpperCase() + id.slice(1).replace(/_/g, " ");
+  const propName = (p) => lang < 2 && Object.hasOwn(PROPS, p) ? PROPS[p][lang] : words(p);
+  const valueName = (v) => lang < 2 && Object.hasOwn(VALUES, v) ? VALUES[v][lang] : words(v);
+  const nameOf = (names) => names.length > 1 ? names[lang] : names[0];
+
+  function firstLang() {
+    let kept = null;
+    try { kept = localStorage.getItem("tessera-web-lang"); } catch { /* no storage for files here */ }
+    if (LANGS.includes(kept)) return LANGS.indexOf(kept);
+    for (const l of navigator.languages || [navigator.language || "en"]) {
+      const s = l.toLowerCase();
+      if (s.startsWith("zh")) return /hant|tw|hk|mo/.test(s) ? 0 : 1;
+      if (s.startsWith("en")) return 2;
+    }
+    return 2;
+  }
+
+  // ---- the data ----------------------------------------------------------------------------------------------
+
+  let D = null; // the JSON, with pictures [{w, h, px, clear}], shapes, and the meshes' faces
+  async function unpack() {
+    const text = atob($("data").textContent.trim());
+    $("data").remove();
+    const packed = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) packed[i] = text.charCodeAt(i);
+    const buf = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer();
+    const view = new DataView(buf), bytes = new Uint8Array(buf);
+    const jsonLength = view.getUint32(0, true);
+    const d = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + jsonLength)));
+    let at = 4 + jsonLength;
+    const pictures = [{ w: 2, h: 2, px: new Uint8Array([248, 0, 248, 255, 0, 0, 0, 255, 0, 0, 0, 255, 248, 0, 248, 255]), clear: false }]; // 0: missing
+    for (let i = 0; i < d.pictures; i++) {
+      const w = view.getUint16(at, true), h = view.getUint16(at + 2, true), colours = view.getUint16(at + 4, true), n = w * h;
+      at += 6;
+      let px;
+      if (colours) {
+        px = new Uint8Array(n * 4);
+        const map = bytes.subarray(at, at + colours * 4);
+        at += colours * 4;
+        for (let k = 0; k < n; k++) for (let c = 0, m = bytes[at + k] * 4; c < 4; c++) px[k * 4 + c] = map[m + c];
+        at += n;
+      } else {
+        px = bytes.slice(at, at + n * 4);
+        at += n * 4;
+      }
+      // Half see-through pixels (glass, ice): such faces are drawn last, far to near.
+      let clear = false;
+      for (let k = 3; k < px.length && !clear; k += 4) clear = px[k] > 25 && px[k] < 250;
+      pictures.push({ w, h, px, clear });
+    }
+    const column = (Type, n) => {
+      const out = new Type(buf.slice(at, at + n * Type.BYTES_PER_ELEMENT));
+      at += n * Type.BYTES_PER_ELEMENT;
+      return out;
+    };
+    const shapes = column(Int16Array, d.shapes * 21), sizes = column(Uint32Array, d.meshes);
+    const shape = column(Int32Array, d.faces), picture = column(Uint32Array, d.faces), tint = column(Uint32Array, d.faces);
+    for (let i = 1; i < shape.length; i++) shape[i] += shape[i - 1];
+    const starts = new Uint32Array(d.meshes + 1);
+    for (let i = 0; i < d.meshes; i++) starts[i + 1] = starts[i] + sizes[i];
+    return Object.assign(d, { pictures, shapeCount: d.shapes, shapes, starts, shape, picture, tint });
+  }
+
+  // ---- drawing -----------------------------------------------------------------------------------------------
+  // The same camera, shading and order as Studio's 3D view (Preview3D.cpp): x runs west, y up, z south, the
+  // block's middle at 0, left-handed.
+
+  const SHADE = [0.5, 1, 0.8, 0.6];
+  const HOME = { yaw: -2.4, pitch: 0.5, dist: 3.2 };
+  const FLOATS = 9; // place 3, picture 2, colour 3, 1 where it is a line (no picture)
+
+  function meshFaces(mesh) {
+    const faces = [], n = D.shapeCount, S = D.shapes;
+    for (let i = D.starts[mesh]; i < D.starts[mesh + 1]; i++) {
+      const s = D.shape[i], t = D.tints[D.tint[i]], light = SHADE[S[20 * n + s]] / 255;
+      const colour = [(t >> 16 & 255) * light, (t >> 8 & 255) * light, (t & 255) * light];
+      const v = [], mid = [0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        const p = [0.5 - S[k * 3 * n + s] / 8192, S[(k * 3 + 1) * n + s] / 8192 - 0.5, S[(k * 3 + 2) * n + s] / 8192 - 0.5];
+        for (let a = 0; a < 3; a++) mid[a] += p[a] / 4;
+        v.push([...p, S[(12 + k * 2) * n + s] / 16384, S[(13 + k * 2) * n + s] / 16384, ...colour, 0]);
+      }
+      faces.push({ picture: D.picture[i], mid, floats: [v[0], v[1], v[2], v[0], v[2], v[3]].flat() });
+    }
+    return faces;
+  }
+
+  // The floor: 3x3 blocks, 1/16 lines on the middle one, the block's own cell, and an N to the north.
+  function floorLines() {
+    const out = [], line = (a, b, c) => out.push(...a, 0, 0, ...c, 1, ...b, 0, 0, ...c, 1);
+    const strong = [0.6, 0.6, 0.61], thin = [0.27, 0.275, 0.285], y = -0.501, north = [1, 0.69, 0.36];
+    for (let i = -1; i <= 2; i++) {
+      const t = i - 0.5;
+      line([t, y, -1.5], [t, y, 1.5], strong), line([-1.5, y, t], [1.5, y, t], strong);
+    }
+    for (let i = 1; i < 16; i++) {
+      const t = i / 16 - 0.5;
+      line([t, y, -0.5], [t, y, 0.5], thin), line([-0.5, y, t], [0.5, y, t], thin);
+    }
+    for (const a of [-0.5, 0.5]) for (const b of [-0.5, 0.5])
+      line([-0.5, a, b], [0.5, a, b], thin), line([a, -0.5, b], [a, 0.5, b], thin), line([a, b, -0.5], [a, b, 0.5], thin);
+    line([0.12, y, -1.65], [0.12, y, -1.95], north), line([0.12, y, -1.95], [-0.12, y, -1.65], north), line([-0.12, y, -1.65], [-0.12, y, -1.95], north);
+    return new Float32Array(out);
+  }
+
+  class View {
+    constructor(canvas, floor) {
+      this.canvas = canvas;
+      this.floor = floor;
+      this.cam = { ...HOME };
+      this.middle = [0, 0, 0]; // what the camera turns about
+      this.faces = [];
+      this.far = HOME.dist; // where the whole shape is seen
+      this.start();
+      canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.gl = null; });
+      canvas.addEventListener("webglcontextrestored", () => { this.start(); this.upload(); this.draw(); });
+    }
+    start() {
+      const gl = this.gl = this.canvas.getContext("webgl", { antialias: true, alpha: !this.floor });
+      if (!gl) return;
+      const shader = (type, source) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, source), gl.compileShader(s), gl.attachShader(program, s);
+      };
+      const program = gl.createProgram();
+      shader(gl.VERTEX_SHADER, "attribute vec3 p;attribute vec2 t;attribute vec4 c;uniform mat4 m;varying vec2 vt;varying vec4 vc;void main(){vt=t;vc=c;gl_Position=m*vec4(p,1.);}");
+      shader(gl.FRAGMENT_SHADER, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D s;varying vec2 vt;varying vec4 vc;void main(){vec4 c=vc.a>.5?vec4(1.):texture2D(s,vt);if(c.a<.1)discard;gl_FragColor=vec4(c.rgb*vc.rgb,c.a);}");
+      gl.linkProgram(program), gl.useProgram(program);
+      this.matrix = gl.getUniformLocation(program, "m");
+      this.at = ["p", "t", "c"].map((n) => gl.getAttribLocation(program, n));
+      this.at.forEach((a) => gl.enableVertexAttribArray(a));
+      gl.enable(gl.DEPTH_TEST), gl.depthFunc(gl.LEQUAL), gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.textures = new Map();
+      this.solid = gl.createBuffer(), this.clear = gl.createBuffer();
+      if (this.floor) {
+        const lines = floorLines();
+        this.lines = gl.createBuffer(), this.lineCount = lines.length / FLOATS;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lines), gl.bufferData(gl.ARRAY_BUFFER, lines, gl.STATIC_DRAW);
+      }
+    }
+    show(mesh) { // -1: nothing
+      this.faces = mesh < 0 ? [] : meshFaces(mesh);
+      let far = 0;
+      for (const f of this.faces) for (let i = 0; i < f.floats.length; i += FLOATS) far = Math.max(far, Math.hypot(f.floats[i], f.floats[i + 1], f.floats[i + 2]));
+      const home = Math.max(HOME.dist, far * 2.9);
+      this.cam.dist *= home / this.far; // a shape larger than the block: stand back as far
+      this.far = home;
+      this.upload();
+    }
+    close() { // on the shape alone, however small it is (the list's pictures)
+      const lo = [9, 9, 9], hi = [-9, -9, -9];
+      for (const f of this.faces) f.floats.forEach((v, i) => { const a = i % FLOATS; if (a < 3) lo[a] = Math.min(lo[a], v), hi[a] = Math.max(hi[a], v); });
+      if (!this.faces.length) return;
+      this.middle = lo.map((v, a) => (v + hi[a]) / 2);
+      this.cam = { ...HOME, dist: Math.max(0.9, Math.hypot(...lo.map((v, a) => hi[a] - v)) * 1.55) };
+    }
+    upload() {
+      const gl = this.gl;
+      if (!gl) return;
+      if (this.textures.size > 300) this.forget();
+      const clear = (f) => D.pictures[f.picture].clear;
+      this.see = this.faces.filter(clear);
+      const solid = this.faces.filter((f) => !clear(f)); // in the model's order: of two faces in one place the later shows
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.solid), gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(solid.flatMap((f) => f.floats)), gl.STATIC_DRAW);
+      this.runs = this.runsOf(solid);
+    }
+    forget() {
+      for (const t of this.textures.values()) this.gl.deleteTexture(t);
+      this.textures.clear();
+    }
+    runsOf(faces) { // neighbours with one picture are one draw
+      const runs = [];
+      faces.forEach((f, i) => {
+        if (!runs.length || runs.at(-1).picture !== f.picture) runs.push({ picture: f.picture, first: i * 6, count: 0 });
+        runs.at(-1).count += 6;
+      });
+      return runs;
+    }
+    texture(i) {
+      const gl = this.gl;
+      let t = this.textures.get(i);
+      if (t) return t;
+      const { w, h, px } = D.pictures[i];
+      this.textures.set(i, t = gl.createTexture());
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+      for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    eye() {
+      const { yaw, pitch, dist } = this.cam;
+      const [x, y, z] = this.middle;
+      return [x + dist * Math.cos(pitch) * Math.sin(yaw), y + dist * Math.sin(pitch), z - dist * Math.cos(pitch) * Math.cos(yaw)];
+    }
+    camera(aspect) {
+      const e = this.eye(), f = e.map((v, i) => (this.middle[i] - v) / this.cam.dist), rl = Math.hypot(f[0], f[2]) || 1;
+      const r = [f[2] / rl, 0, -f[0] / rl], u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
+      const dot = (a) => a[0] * e[0] + a[1] * e[1] + a[2] * e[2];
+      // A tall, narrow view keeps the block's width in sight.
+      const ys = Math.min(1, aspect) / Math.tan(0.375), xs = ys / aspect, zn = 0.05, zf = 60, a = (zf + zn) / (zf - zn), b = -2 * zn * zf / (zf - zn);
+      const m = [];
+      for (let i = 0; i < 3; i++) m.push(r[i] * xs, u[i] * ys, f[i] * a, f[i]);
+      m.push(-dot(r) * xs, -dot(u) * ys, -dot(f) * a + b, -dot(f));
+      return new Float32Array(m);
+    }
+    draw(width = 0, height = 0) {
+      const gl = this.gl;
+      if (!gl) return;
+      const c = this.canvas, scale = Math.min(devicePixelRatio || 1, 3);
+      const w = width || Math.max(1, Math.round(c.clientWidth * scale)), h = height || Math.max(1, Math.round(c.clientHeight * scale));
+      if (c.width !== w || c.height !== h) c.width = w, c.height = h;
+      gl.viewport(0, 0, w, h);
+      if (this.floor) gl.clearColor(0.11, 0.115, 0.125, 1);
+      else gl.clearColor(0, 0, 0, 0);
+      gl.depthMask(true), gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniformMatrix4fv(this.matrix, false, this.camera(w / h));
+      const use = (buffer) => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        [[3, 0], [2, 12], [4, 20]].forEach(([n, at], i) => gl.vertexAttribPointer(this.at[i], n, gl.FLOAT, false, FLOATS * 4, at));
+      };
+      const run = (runs) => {
+        for (const r of runs) gl.bindTexture(gl.TEXTURE_2D, this.texture(r.picture)), gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+      };
+      if (this.floor) this.texture(0), gl.bindTexture(gl.TEXTURE_2D, this.texture(0)), use(this.lines), gl.drawArrays(gl.LINES, 0, this.lineCount);
+      if (!this.runs) return;
+      use(this.solid), run(this.runs);
+      if (this.see.length) {
+        const e = this.eye(), far = new Map(this.see.map((f) => [f, Math.hypot(f.mid[0] - e[0], f.mid[1] - e[1], f.mid[2] - e[2])]));
+        const order = [...this.see].sort((a, b) => far.get(b) - far.get(a));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.clear), gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(order.flatMap((f) => f.floats)), gl.DYNAMIC_DRAW);
+        gl.depthMask(false), use(this.clear), run(this.runsOf(order));
+      }
+    }
+  }
+
+  // ---- the main view: turning and zooming -------------------------------------------------------------------
+
+  let main = null, thumbs = null, waiting = 0;
+  const redraw = () => { waiting ||= requestAnimationFrame(() => { waiting = 0; main.draw(); }); };
+  const limit = (v, a, b) => Math.min(b, Math.max(a, v));
+  let gliding = 0;
+  function turn(dx, dy) { // pixels; the block follows the hand
+    gliding = 0;
+    main.cam.yaw -= dx * 0.01, main.cam.pitch = limit(main.cam.pitch + dy * 0.01, -1.55, 1.55);
+    redraw();
+  }
+  function zoom(factor) {
+    gliding = 0;
+    main.cam.dist = limit(main.cam.dist * factor, 1.2, 24);
+    redraw();
+  }
+  function resetView() {
+    const to = { yaw: HOME.yaw, pitch: HOME.pitch, dist: main.far }, c = main.cam;
+    c.yaw = to.yaw + Math.atan2(Math.sin(c.yaw - to.yaw), Math.cos(c.yaw - to.yaw)); // the short way round
+    if (calm.matches) return Object.assign(c, to), redraw();
+    const from = { ...c }, began = performance.now(), mine = gliding = began;
+    const step = (now) => {
+      if (gliding !== mine) return;
+      const t = limit((now - began) / 220, 0, 1), k = 1 - (1 - t) ** 3;
+      for (const a in to) c[a] = from[a] + (to[a] - from[a]) * k;
+      main.draw();
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function wireView(c) {
+    const down = new Map();
+    const spread = () => { const [a, b] = [...down.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    c.addEventListener("pointerdown", (e) => {
+      if (e.button > 0) return;
+      c.setPointerCapture(e.pointerId);
+      down.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    });
+    c.addEventListener("pointermove", (e) => {
+      const was = down.get(e.pointerId);
+      if (!was) return;
+      const now = { x: e.clientX, y: e.clientY };
+      if (down.size === 1) turn(now.x - was.x, now.y - was.y);
+      const before = down.size === 2 ? spread() : 0;
+      down.set(e.pointerId, now);
+      if (before) zoom(before / Math.max(1, spread()));
+    });
+    for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) c.addEventListener(end, (e) => down.delete(e.pointerId));
+    c.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      zoom(Math.pow(1.0013, limit(e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 300 : 1), -400, 400)));
+    }, { passive: false });
+    c.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const act = { ArrowLeft: () => turn(-12, 0), ArrowRight: () => turn(12, 0), ArrowUp: () => turn(0, -12), ArrowDown: () => turn(0, 12), "+": () => zoom(0.88), "=": () => zoom(0.88), "-": () => zoom(1 / 0.88), 0: resetView, Home: resetView }[e.key];
+      if (act) e.preventDefault(), act();
+    });
+    $("zoomIn").onclick = () => zoom(0.8);
+    $("zoomOut").onclick = () => zoom(1.25);
+    $("reset").onclick = resetView;
+    new ResizeObserver(redraw).observe(c);
+  }
+
+  function paint(canvas, picture) { // a picture as it is
+    const { w, h, px } = D.pictures[picture];
+    canvas.width = w, canvas.height = h;
+    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(px), w, h), 0, 0);
+  }
+
+  // ---- the list ----------------------------------------------------------------------------------------------
+
+  let tab = 0; // 0 blocks, 1 items
+  let entry = null, digits = [], variant = 0; // what is shown: a block with one value of each state, or an item
+  let rows = [];
+  const listOf = (t) => (t ? D.items : D.blocks);
+  const lazy = new IntersectionObserver((seen) => {
+    for (const s of seen) if (s.isIntersecting) lazy.unobserve(s.target), thumbnail(s.target);
+  }, { root: $("list"), rootMargin: "200px" });
+
+  function thumbnail(canvas) {
+    const e = canvas.entry;
+    if (e.p === undefined) return paint(canvas, e.i + 1);
+    thumbs ||= new View(document.createElement("canvas"), false);
+    if (!thumbs.gl) return;
+    thumbs.show(D.looks[e.s[e.d]][0]);
+    thumbs.close();
+    thumbs.draw(76, 76);
+    canvas.width = canvas.height = 76;
+    canvas.getContext("2d").drawImage(thumbs.canvas, 0, 0);
+  }
+
+  function fillList() {
+    const wanted = $("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = $("list");
+    lazy.disconnect();
+    rows = [];
+    const all = listOf(tab).filter((e) => {
+      const hay = (e.id + " " + e.id.replace(/_/g, " ") + " " + e.n.join(" ")).toLowerCase();
+      return wanted.every((w) => hay.includes(w));
+    });
+    all.sort((a, b) => nameOf(a.n).localeCompare(nameOf(b.n), LANGS[lang]));
+    for (const e of all) {
+      const row = document.createElement("div"), icon = document.createElement("canvas"), box = document.createElement("div");
+      const name = document.createElement("b"), id = document.createElement("span");
+      row.className = "row", row.id = "row-" + rows.length, row.setAttribute("role", "option"), row.entry = icon.entry = e;
+      icon.width = icon.height = 1, icon.setAttribute("aria-hidden", "true"), icon.className = tab ? "pixel" : "";
+      name.textContent = nameOf(e.n), id.textContent = e.id;
+      box.append(name, id), row.append(icon, box), rows.push(row), lazy.observe(icon);
+    }
+    if (!rows.length) {
+      const none = document.createElement("div");
+      none.className = "none", none.textContent = say(listOf(tab).length ? "nothing" : "empty");
+      list.replaceChildren(none);
+    } else list.replaceChildren(...rows);
+    $("count").textContent = say("found", String(rows.length));
+    mark(true);
+  }
+  function mark(scroll) { // the row of what is shown
+    const list = $("list");
+    list.removeAttribute("aria-activedescendant");
+    for (const r of rows) {
+      const on = r.entry === entry;
+      r.setAttribute("aria-selected", String(on));
+      if (!on) continue;
+      list.setAttribute("aria-activedescendant", r.id);
+      if (scroll) list.scrollTop = Math.max(list.scrollTop, r.offsetTop + r.offsetHeight - list.offsetTop - list.clientHeight), list.scrollTop = Math.min(list.scrollTop, r.offsetTop - list.offsetTop);
+    }
+  }
+  function openList(on) {
+    $("side").classList.toggle("open", on);
+    $("stage").inert = on && getComputedStyle($("side")).position === "fixed";
+    (on ? $("search") : $("pick")).focus();
+  }
+
+  // ---- what is shown -----------------------------------------------------------------------------------------
+
+  const isBlock = () => entry && entry.p !== undefined;
+  const indexOf = (d) => entry.p.reduce((at, [, vals], i) => at * vals.length + d[i], 0);
+  const digitsOf = (at) => {
+    const d = [];
+    for (let i = entry.p.length - 1; i >= 0; i--) d[i] = at % entry.p[i][1].length, at = Math.floor(at / entry.p[i][1].length);
+    return d;
+  };
+
+  function choose(e) {
+    entry = e, variant = 0;
+    if (isBlock()) digits = digitsOf(e.d);
+    show(), mark(true);
+  }
+  // One state's value changed; where the game has no such block, the nearest state it does have.
+  function setValue(i, v) {
+    digits[i] = v;
+    if (entry.s[indexOf(digits)] === -2) {
+      let best = null, bestSame = -1;
+      entry.s.forEach((look, at) => {
+        if (look === -2) return;
+        const d = digitsOf(at), same = d.reduce((n, x, k) => n + (x === digits[k]), 0);
+        if (d[i] === v && same > bestSame) best = d, bestSame = same;
+      });
+      if (best) digits = best;
+    }
+    variant = 0;
+    show();
+  }
+
+  function show() {
+    const block = isBlock(), name = entry ? nameOf(entry.n) : "";
+    $("name").textContent = name, $("id").textContent = entry ? "minecraft:" + entry.id : "";
+    $("panel").hidden = !entry;
+    $("item").hidden = !entry || block;
+    $("gl").hidden = !!entry && !block;
+    $("hint").hidden = $("zoomIn").parentNode.hidden = !block || !main.gl;
+    $("gl").setAttribute("aria-label", say("canvas", name));
+    $("pick").textContent = say("choose") + (name ? "  ·  " + name : "");
+    let look = null, note = "";
+    if (block) {
+      const at = entry.s[indexOf(digits)];
+      look = at >= 0 ? D.looks[at] : null;
+      if (!main.gl) note = say("noGl");
+      else if (!look) note = say("left");
+    } else if (entry) paint($("item"), entry.i + 1), $("item").setAttribute("aria-label", name);
+    else note = say("empty");
+    $("note").hidden = !note, $("noteText").textContent = note;
+    main.show(look ? look[variant % look.length] : -1);
+    redraw();
+    controls(look);
+    remember();
+  }
+
+  function control(label, values, current, title, change) {
+    const texts = values.map((v) => v.text), numbers = values.every((v) => /^\d+$/.test(v.text));
+    if (values.length <= 4 || (!numbers && texts.join("").length <= 14)) {
+      const set = document.createElement("fieldset"), legend = document.createElement("legend"), seg = document.createElement("div");
+      legend.textContent = label, legend.title = title, seg.className = "seg";
+      values.forEach((v, i) => {
+        const l = document.createElement("label"), input = document.createElement("input"), s = document.createElement("span");
+        input.type = "radio", input.name = "s-" + title, input.checked = i === current, input.onchange = () => change(i);
+        s.textContent = v.text, s.title = v.id, l.append(input, s), seg.append(l);
+      });
+      set.append(legend, seg);
+      return set;
+    }
+    const box = document.createElement("div"), l = document.createElement("label");
+    l.className = "label", l.textContent = label, l.title = title, l.htmlFor = "s-" + title;
+    let input;
+    if (numbers) {
+      const slide = document.createElement("div"), out = document.createElement("output");
+      input = document.createElement("input"), input.type = "range", input.min = 0, input.max = values.length - 1, input.step = 1, input.value = current;
+      const told = () => { out.textContent = values[input.value].text, input.setAttribute("aria-valuetext", out.textContent); };
+      input.oninput = () => { told(), change(Number(input.value)); };
+      told(), slide.className = "slide", slide.append(input, out), box.append(l, slide);
+    } else {
+      input = document.createElement("select");
+      values.forEach((v, i) => { const o = document.createElement("option"); o.value = i, o.textContent = v.text, input.append(o); });
+      input.value = current, input.onchange = () => change(Number(input.value)), box.append(l, input);
+    }
+    input.id = "s-" + title;
+    return box;
+  }
+
+  // The controls are made anew for a new block, language or number of variants; else only their values change,
+  // so the one in use keeps the keyboard and the hand.
+  let controlsFor = "";
+  function controls(look) {
+    const box = $("states"), count = look ? look.length : 1, key = [isBlock() ? entry.id : "", lang, count].join("|");
+    if (key !== controlsFor) {
+      controlsFor = key;
+      const list = [];
+      if (isBlock()) {
+        entry.p.forEach(([prop, vals], i) => list.push(control(propName(prop), vals.map((v) => ({ id: v, text: valueName(v) })), digits[i], prop, (v) => setValue(i, v))));
+        if (count > 1) list.push(control(say("variant"), look.map((_, i) => ({ id: "", text: String(i + 1) })), variant, "~variant", (v) => { variant = v, show(); }));
+      }
+      box.replaceChildren(...list);
+      return;
+    }
+    [...digits, variant].forEach((v, i) => {
+      const c = box.children[i];
+      if (!c || !isBlock()) return;
+      const radios = c.querySelectorAll("input[type=radio]");
+      if (radios.length) radios[v].checked = true;
+      else {
+        const input = c.querySelector("select, input");
+        input.value = v;
+        const out = c.querySelector("output");
+        if (out) out.textContent = entry.p[i] ? valueName(entry.p[i][1][v]) : String(v + 1), input.setAttribute("aria-valuetext", out.textContent);
+      }
+    });
+  }
+
+  // The address keeps what is shown: "#block=oak_stairs&facing=east" opens there.
+  // Written a moment after the last change: browsers limit how often a page may.
+  let written = null, writing = 0;
+  function remember() {
+    if (!entry) return;
+    const q = new URLSearchParams();
+    if (isBlock()) {
+      q.set("block", entry.id);
+      entry.p.forEach(([prop, vals], i) => q.set(prop, vals[digits[i]]));
+      if (variant) q.set("variant", variant + 1);
+    } else q.set("item", entry.id);
+    clearTimeout(writing);
+    writing = setTimeout(() => {
+      written = "#" + q;
+      try { history.replaceState(null, "", written); } catch { /* some browsers refuse this for files */ }
+    }, 250);
+  }
+  function fromAddress() {
+    if (location.hash === written) return false;
+    const q = new URLSearchParams(location.hash.slice(1)), t = q.has("item") ? 1 : 0;
+    const e = listOf(t).find((x) => x.id === q.get(t ? "item" : "block"));
+    if (!e) return false;
+    if (t !== tab) setTab(t);
+    choose(e);
+    if (!t) {
+      e.p.forEach(([prop, vals], i) => { const v = vals.indexOf(q.get(prop)); if (v >= 0 && v !== digits[i]) setValue(i, v); });
+      const look = D.looks[e.s[indexOf(digits)]], v = Number(q.get("variant"));
+      if (look && v >= 1 && v <= look.length) variant = v - 1, show();
+    }
+    return true;
+  }
+
+  // ---- the page ----------------------------------------------------------------------------------------------
+
+  function setTab(t) {
+    tab = t;
+    [0, 1].forEach((i) => { $("tab" + i).setAttribute("aria-selected", String(i === t)), $("tab" + i).tabIndex = i === t ? 0 : -1; });
+    $("list").setAttribute("aria-label", say(t ? "items" : "blocks"));
+    fillList();
+  }
+
+  function translate() {
+    document.documentElement.lang = LANGS[lang];
+    $("lang").value = LANGS[lang], $("lang").setAttribute("aria-label", say("language"));
+    $("search").placeholder = say("search"), $("search").setAttribute("aria-label", say("search"));
+    $("close").textContent = say("close"), $("reset").textContent = say("reset"), $("hint").textContent = say("hint");
+    for (const [id, key] of [["zoomIn", "zoomIn"], ["zoomOut", "zoomOut"]]) $(id).title = say(key), $(id).setAttribute("aria-label", say(key));
+    if (!D) return;
+    document.title = $("title").textContent = nameOf(D.title);
+    $("desc").textContent = $("desc").title = nameOf(D.desc), $("desc").hidden = !nameOf(D.desc);
+    $("tab0").textContent = say("blocks") + " " + D.blocks.length, $("tab1").textContent = say("items") + " " + D.items.length;
+    $("foot").textContent = [say("made", D.studio), D.vanilla ? say(D.flat ? "flat" : "vanilla") : ""].join(" ");
+    setTab(tab), show();
+  }
+
+  async function begin() {
+    lang = firstLang();
+    translate();
+    $("panel").hidden = $("hint").hidden = $("zoomIn").parentNode.hidden = true;
+    $("noteText").textContent = say("loading");
+    if (typeof DecompressionStream === "undefined") return void ($("noteText").textContent = say("old"));
+    let d;
+    try { d = await unpack(); } catch (e) {
+      console.error(e);
+      return void ($("noteText").textContent = say("broken"));
+    }
+    D = d;
+    if (D.icon >= 0) {
+      paint($("icon"), D.icon + 1), $("icon").hidden = false;
+      document.querySelector("link[rel=icon]").href = $("icon").toDataURL();
+    }
+    $("tabs").hidden = !D.items.length || !D.blocks.length;
+    main = new View($("gl"), true);
+    wireView($("gl"));
+    tab = D.blocks.length || !D.items.length ? 0 : 1;
+    setTab(tab);
+    entry = rows.length ? rows[0].entry : null;
+    if (isBlock()) digits = digitsOf(entry.d);
+    translate();
+    fromAddress();
+
+    addEventListener("hashchange", fromAddress);
+    $("lang").onchange = () => {
+      lang = LANGS.indexOf($("lang").value);
+      try { localStorage.setItem("tessera-web-lang", LANGS[lang]); } catch { /* no storage for files here */ }
+      translate();
+    };
+    [0, 1].forEach((i) => {
+      $("tab" + i).onclick = () => setTab(i);
+      $("tab" + i).onkeydown = (e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") setTab(1 - i), $("tab" + (1 - i)).focus(); };
+    });
+    $("search").oninput = fillList;
+    $("search").onkeydown = (e) => {
+      if (e.key === "ArrowDown" || e.key === "Enter") e.preventDefault(), rows.length && !rows.some((r) => r.entry === entry) && choose(rows[0].entry), $("list").focus();
+    };
+    $("list").onclick = (e) => {
+      const row = e.target.closest(".row");
+      if (!row) return;
+      choose(row.entry);
+      if ($("side").classList.contains("open")) openList(false);
+    };
+    $("list").onkeydown = (e) => {
+      const at = rows.findIndex((r) => r.entry === entry);
+      const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? 0 : at - 1, Home: 0, End: rows.length - 1, PageDown: at + 8, PageUp: at - 8 }[e.key];
+      if (to !== undefined && rows.length) e.preventDefault(), choose(rows[limit(to, 0, rows.length - 1)].entry);
+      else if (e.key === "Enter" && $("side").classList.contains("open")) openList(false);
+    };
+    $("pick").onclick = () => openList(true);
+    $("close").onclick = () => openList(false);
+    addEventListener("keydown", (e) => { if (e.key === "Escape" && $("side").classList.contains("open")) openList(false); });
+    matchMedia("(max-width: 820px)").addEventListener("change", () => { $("side").classList.remove("open"), $("stage").inert = false; });
+  }
+  begin();
+})();
+</script>
+</body>
+</html>

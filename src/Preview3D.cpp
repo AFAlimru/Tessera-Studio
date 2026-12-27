@@ -242,6 +242,13 @@ ID3D11ShaderResourceView* Preview3D::srvFor(java::Image const* image) {
 
 ImTextureID Preview3D::texture(java::Image const* image) { return ImTextureID(srvFor(image)); }
 
+void Preview3D::forget(java::Image const* image) {
+    auto it = mTextures.find(image);
+    if (it == mTextures.end()) return;
+    if (it->second) it->second->Release();
+    mTextures.erase(it);
+}
+
 void Preview3D::setQuads(std::vector<Quad> const& quads) {
     mQuads     = quads;
     mHighlight = -1;

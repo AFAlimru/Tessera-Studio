@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -28,6 +29,24 @@ uint32_t pack(float const c[4]) {
     return b(c[0]) | (b(c[1]) << 8) | (b(c[2]) << 16) | (b(c[3]) << 24);
 }
 ImU32 toIm(uint32_t rgba) { return rgba; } // both are R in the low byte
+
+// "#RRGGBB" or "#RRGGBBAA", with or without the "#"; the short "RGB" and "RGBA" too, once typing is `done`.
+std::optional<uint32_t> colorOfHex(std::string_view s, bool done) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '#')) s.remove_prefix(1);
+    while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+    bool const brief = s.size() == 3 || s.size() == 4;
+    if (brief ? !done : s.size() != 6 && s.size() != 8) return std::nullopt;
+    uint32_t out = 0xFF000000u;
+    for (size_t i = 0; i < s.size() / (brief ? 1 : 2); ++i) {
+        uint32_t v = 0;
+        for (char const c : {s[brief ? i : i * 2], s[brief ? i : i * 2 + 1]}) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) return std::nullopt;
+            v = v * 16 + uint32_t(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        out = (out & ~(0xFFu << (8 * i))) | (v << (8 * i));
+    }
+    return out;
+}
 
 // The Windows clipboard as a picture (32-bit DIB, which other programs read and write).
 void clipboardPut(java::Image const& img) {
@@ -157,8 +176,9 @@ void Painter::undo() {
     Snap s = std::move(mUndo.back());
     mUndo.pop_back();
     if (s.other) {
-        mRedo.push_back({*mImage, mMeta, mFrame, true});
-        if (onOther) onOther(false);
+        if (!onOther || !onOther(false, s.other)) return undo();
+        mRedo.push_back({*mImage, mMeta, mFrame, s.other});
+        mAreaHeld = true, mAreaDX = mAreaDY = 0; // the face's area goes back: the view stays where it is
         return;
     }
     mRedo.push_back({*mImage, mMeta, mFrame});
@@ -173,8 +193,9 @@ void Painter::redo() {
     Snap s = std::move(mRedo.back());
     mRedo.pop_back();
     if (s.other) {
-        mUndo.push_back({*mImage, mMeta, mFrame, true});
-        if (onOther) onOther(true);
+        if (!onOther || !onOther(true, s.other)) return redo();
+        mUndo.push_back({*mImage, mMeta, mFrame, s.other});
+        mAreaHeld = true, mAreaDX = mAreaDY = 0;
         return;
     }
     mUndo.push_back({*mImage, mMeta, mFrame});
@@ -309,7 +330,7 @@ void Painter::paste() {
     mFloatX   = mHasSel ? mSelX0 : 0;
     mFloatY   = mHasSel ? mSelY0 : 0;
     mTool     = Tool::Select;
-    mChanged  = true;
+    mChanged  = mDirty = true;
 }
 
 void Painter::pasteImage(java::Image img, int cx, int cy) {
@@ -322,19 +343,31 @@ void Painter::pasteImage(java::Image img, int cx, int cy) {
     mFloatX   = cx - mFloat.width / 2;
     mFloatY   = cy - mFloat.height / 2;
     mTool     = Tool::Move;
-    mChanged  = true;
+    mChanged  = mDirty = true;
+}
+
+void Painter::stamp(java::Image& on) const {
+    int const fh = frameHeight();
+    for (int y = 0; y < mFloat.height; ++y)
+        for (int x = 0; x < mFloat.width; ++x) {
+            int const tx = mFloatX + x, ty = mFloatY + y;
+            if (tx < 0 || ty < 0 || tx >= on.width || ty >= fh) continue;
+            uint32_t const c = mFloat.at(x, y);
+            if ((c >> 24) == 0) continue;
+            on.pixels[size_t(mFrame * fh + ty) * size_t(on.width) + size_t(tx)] = c;
+        }
+}
+
+java::Image Painter::flattened() const {
+    if (!mImage) return {};
+    java::Image out = *mImage;
+    if (mFloating) stamp(out);
+    return out;
 }
 
 void Painter::commitFloat() {
     if (!mFloating || !mImage) return;
-    for (int y = 0; y < mFloat.height; ++y)
-        for (int x = 0; x < mFloat.width; ++x) {
-            int const tx = mFloatX + x, ty = mFloatY + y;
-            if (tx < 0 || ty < 0 || tx >= mImage->width || ty >= frameHeight()) continue;
-            uint32_t const c = mFloat.at(x, y);
-            if ((c >> 24) == 0) continue;
-            pix(tx, ty) = c;
-        }
+    stamp(*mImage);
     mHasSel = true;
     mSelX0 = std::max(0, mFloatX), mSelY0 = std::max(0, mFloatY);
     mSelX1 = std::min(mImage->width - 1, mFloatX + mFloat.width - 1), mSelY1 = std::min(frameHeight() - 1, mFloatY + mFloat.height - 1);
@@ -362,7 +395,7 @@ void Painter::nudge(int dx, int dy) {
     if (!mImage || (!mFloating && !mHasSel)) return;
     lift();
     mFloatX += dx, mFloatY += dy;
-    mChanged = true;
+    mChanged = mDirty = true;
 }
 
 void Painter::flip(bool horizontal) {
@@ -372,7 +405,7 @@ void Painter::flip(bool horizontal) {
         for (int y = 0; y < o.height; ++y)
             for (int x = 0; x < o.width; ++x)
                 mFloat.pixels[size_t(y) * size_t(o.width) + size_t(x)] = horizontal ? o.at(o.width - 1 - x, y) : o.at(x, o.height - 1 - y);
-        mChanged = true;
+        mChanged = mDirty = true;
         return;
     }
     pushUndo();
@@ -392,7 +425,7 @@ void Painter::rotate() {
         mFloat.width = o.height, mFloat.height = o.width;
         for (int y = 0; y < mFloat.height; ++y)
             for (int x = 0; x < mFloat.width; ++x) mFloat.pixels[size_t(y) * size_t(mFloat.width) + size_t(x)] = o.at(y, o.height - 1 - x);
-        mChanged = true;
+        mChanged = mDirty = true;
         return;
     }
     int const x0 = mHasSel ? mSelX0 : 0, y0 = mHasSel ? mSelY0 : 0;
@@ -495,35 +528,85 @@ void Painter::toolPanel(std::function<void()> const& save, std::function<void()>
     ImGui::Checkbox(t.mirror, &mMirror);
     }
 
-    // Colours.
+    // Colours: the picker with its values on the left; kept, recent and the picture's own colours beside it.
     if (parts & PartColors) {
     ImGui::Spacing();
-    ore::text(t.colors, ore::color::TextDim);
-    float const pickW = std::min(ImGui::GetContentRegionAvail().x, ore::s(260));
-    bool const  beside = ImGui::GetContentRegionAvail().x > pickW + ore::s(200); // wide: the swatches go beside the picker
+    float const avail  = ImGui::GetContentRegionAvail().x;
+    float const pickW  = std::clamp(avail * 0.42f, ore::s(200), ore::s(300));
+    bool const  beside = avail > pickW + ore::s(220); // wide: the swatches go beside the picker
+    ImGui::BeginGroup();
     ImGui::SetNextItemWidth(pickW);
-    ImGui::ColorPicker4("##color", mColor, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoLabel);
-    if (beside) ImGui::SameLine(0, ore::s(16)), ImGui::BeginGroup();
-    auto swatches = [&](std::vector<uint32_t> const& colors, char const* id) {
-        float const sz = ore::s(20);
-        float const avail = ImGui::GetContentRegionAvail().x;
-        float       x     = 0;
+    ImGui::ColorPicker4("##color", mColor,
+                        ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_NoInputs);
+    // The same colour as numbers: HEX, RGB (0-255, with alpha), HSV.
+    float const labelW = ore::s(42);
+    auto row = [&](char const* label, char const* id, ImGuiColorEditFlags flags) {
+        ImGui::AlignTextToFramePadding();
+        ore::text(label, ore::color::TextDim);
+        ImGui::SameLine(labelW);
+        ImGui::SetNextItemWidth(pickW - labelW);
+        ImGui::ColorEdit4(id, mColor, flags | ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoLabel |
+                                          ImGuiColorEditFlags_NoOptions | ImGuiColorEditFlags_AlphaPreview);
+    };
+    // (A field of our own: ImGui's reads "zz" as black. What is no colour leaves the colour as it was.)
+    ImGui::AlignTextToFramePadding();
+    ore::text("HEX", ore::color::TextDim);
+    ImGui::SameLine(labelW);
+    ImGui::SetNextItemWidth(pickW - labelW);
+    ImGui::InputText("##hex", mHex, sizeof(mHex));
+    if (ImGui::IsItemEdited() || ImGui::IsItemDeactivatedAfterEdit())
+        if (auto const c = colorOfHex(mHex, ImGui::IsItemDeactivatedAfterEdit())) setColor(*c);
+    if (!ImGui::IsItemActive()) {
+        uint32_t const c = pack(mColor);
+        std::snprintf(mHex, sizeof(mHex), "#%02X%02X%02X%02X", c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24);
+    }
+    row("RGB", "##rgb", ImGuiColorEditFlags_DisplayRGB | ImGuiColorEditFlags_Uint8);
+    row("HSV", "##hsv", ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_NoAlpha);
+    for (float& c : mColor) c = std::clamp(c, 0.f, 1.f); // (a typed 300 stays 255)
+    ImGui::EndGroup();
+    if (beside) ImGui::SameLine(0, ore::s(16));
+    ImGui::BeginGroup();
+    float const listW = beside ? ImGui::GetContentRegionAvail().x : avail;
+    // removable: right-click takes a colour out (the kept ones).
+    auto swatchRow = [&](std::vector<uint32_t> const& colors, char const* id, bool removable) {
+        float const sz = ore::s(22), gap = ore::s(3);
+        float       x  = 0;
+        int         drop = -1;
         for (size_t i = 0; i < colors.size(); ++i) {
-            if (x > 0 && x + sz > avail) x = 0;
-            else if (i) ImGui::SameLine(0, ore::s(3));
-            x += sz + ore::s(3);
+            if (x > 0 && x + sz > listW) x = 0;
+            else if (i) ImGui::SameLine(0, gap);
+            x += sz + gap;
             ImGui::PushID(id);
             ImGui::PushID(int(i));
             ImVec4 const c = ImGui::ColorConvertU32ToFloat4(toIm(colors[i]));
             if (ImGui::ColorButton("##sw", c, ImGuiColorEditFlags_AlphaPreview, {sz, sz})) setColor(colors[i]);
+            if (removable && ImGui::IsItemClicked(ImGuiMouseButton_Right)) drop = int(i);
             ImGui::PopID();
             ImGui::PopID();
         }
+        return drop;
     };
-    if (!mRecent.empty()) {
-        ore::text(t.recentColors, ore::color::TextDim);
-        swatches(mRecent, "recent");
+    // Kept colours.
+    ImGui::AlignTextToFramePadding();
+    ore::text(t.swatches, ore::color::TextDim);
+    ImGui::SameLine();
+    uint32_t const now = pack(mColor);
+    bool const     kept = std::find(swatches.begin(), swatches.end(), now) != swatches.end();
+    if (ImGui::SmallButton(t.swatchAdd) && !kept) {
+        swatches.push_back(now);
+        if (onSwatches) onSwatches();
     }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t.swatchTip);
+    if (swatches.empty()) ore::text(t.swatchNone, ore::color::TextDim);
+    else if (int const drop = swatchRow(swatches, "kept", true); drop >= 0) {
+        swatches.erase(swatches.begin() + drop);
+        if (onSwatches) onSwatches();
+    }
+    ImGui::Spacing();
+    ore::text(t.recentColors, ore::color::TextDim);
+    if (mRecent.empty()) ore::text(t.recentNone, ore::color::TextDim);
+    else swatchRow(mRecent, "recent", false);
+    ImGui::Spacing();
     // The picture's own colours, most used first.
     std::map<uint32_t, int> count;
     for (uint32_t c : mImage->pixels)
@@ -532,12 +615,10 @@ void Painter::toolPanel(std::function<void()> const& save, std::function<void()>
     for (auto const& [c, n] : count) order.push_back({-n, c});
     std::sort(order.begin(), order.end());
     std::vector<uint32_t> used;
-    for (size_t i = 0; i < order.size() && i < 40; ++i) used.push_back(order[i].second);
-    if (!used.empty()) {
-        ore::text(t.palette, ore::color::TextDim);
-        swatches(used, "used");
-    }
-    if (beside) ImGui::EndGroup();
+    for (size_t i = 0; i < order.size() && i < 64; ++i) used.push_back(order[i].second);
+    ore::text(tr(t.paletteN, count.size()).c_str(), ore::color::TextDim);
+    swatchRow(used, "used", false);
+    ImGui::EndGroup();
     }
 
     // Actions.
@@ -570,7 +651,7 @@ void Painter::toolPanel(std::function<void()> const& save, std::function<void()>
     }
 }
 
-int Painter::frameTime() const { return animated() ? std::max(1, mMeta["animation"].value("frametime", 1)) : 1; }
+int Painter::frameTime() const { return animated() ? std::max(1, valueOr(mMeta["animation"], "frametime", 1)) : 1; }
 
 std::vector<std::pair<int, int>> Painter::sequence() const {
     std::vector<std::pair<int, int>> seq;
@@ -578,7 +659,7 @@ std::vector<std::pair<int, int>> Painter::sequence() const {
     if (animated() && mMeta["animation"].contains("frames") && mMeta["animation"]["frames"].is_array()) {
         for (auto const& e : mMeta["animation"]["frames"]) {
             if (e.is_number_integer()) seq.push_back({e.get<int>(), ft});
-            else if (e.is_object() && e.contains("index")) seq.push_back({e.value("index", 0), std::max(1, e.value("time", ft))});
+            else if (e.is_object() && e.contains("index")) seq.push_back({valueOr(e, "index", 0), std::max(1, valueOr(e, "time", ft))});
         }
         std::erase_if(seq, [&](auto const& f) { return f.first < 0 || f.first >= n; });
     }
@@ -701,7 +782,7 @@ int Painter::playingFrame(float* blend, int* next) const {
     double       at    = 0;
     for (size_t k = 0; k < seq.size(); ++k) {
         if (ticks < at + seq[k].second) {
-            if (animated() && mMeta["animation"].value("interpolate", false) && blend && next) {
+            if (animated() && valueOr(mMeta["animation"], "interpolate", false) && blend && next) {
                 *blend = float((ticks - at) / double(seq[k].second));
                 *next  = seq[(k + 1) % seq.size()].first;
             }
@@ -719,8 +800,9 @@ void Painter::framesPanel(Preview3D& preview, bool wide) {
     ore::text(t.animTitle, ore::color::Text, fonts::bold());
     if (!animated()) {
         bool const square = mImage->width == frameHeight();
-        ore::textWrapped(square ? t.animNone : t.animNotSquare, ore::color::TextDim);
-        if (square && ore::button("##mkanim", t.animMake, ore::Variant::Primary)) makeAnimated();
+        bool const bedrock = mName.starts_with("bedrock:"); // the game reads no .mcmeta beside its own pictures
+        ore::textWrapped(bedrock ? t.animBedrock : square ? t.animNone : t.animNotSquare, ore::color::TextDim);
+        if (square && !bedrock && ore::button("##mkanim", t.animMake, ore::Variant::Primary)) makeAnimated();
         return;
     }
     int const n  = frameCount();
@@ -779,7 +861,7 @@ void Painter::framesPanel(Preview3D& preview, bool wide) {
         mDirty = true;
     }
     if (wide) ImGui::SameLine(0, ore::s(16));
-    bool interp = mMeta["animation"].value("interpolate", false);
+    bool interp = valueOr(mMeta["animation"], "interpolate", false);
     if (ImGui::Checkbox(t.animInterpolate, &interp)) {
         pushUndo();
         if (interp) mMeta["animation"]["interpolate"] = true;
@@ -953,8 +1035,12 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
     }
     dl->PopClipRect();
 
+    // The "(?)" in the corner: a click on it opens the manual and must not paint what lies under it.
+    ImVec2 const hintSize = ImGui::CalcTextSize("(?)");
+    ImVec2 const hintAt{origin.x + 8, origin.y + size.y - hintSize.y - 6};
+    bool const   onHint = hovered && io.MousePos.x >= hintAt.x && io.MousePos.x <= hintAt.x + hintSize.x && io.MousePos.y >= hintAt.y && io.MousePos.y <= hintAt.y + hintSize.y;
     // Tools.
-    bool const left = ImGui::IsMouseClicked(ImGuiMouseButton_Left), right = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    bool const left = !onHint && ImGui::IsMouseClicked(ImGuiMouseButton_Left), right = !onHint && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     if (mTool == Tool::Move) {
         if (hovered && left) {
             if (onSel) lift();
@@ -968,6 +1054,7 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
         }
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (mDragFloat) {
+                mDirty |= mFloatX != mx - mDragDX || mFloatY != my - mDragDY;
                 mFloatX = mx - mDragDX, mFloatY = my - mDragDY;
                 mChanged = true;
             } else if (mAreaDrag && mArea) { // whole pixels, kept on the picture
@@ -998,6 +1085,7 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
         if (hovered && left && mSelecting) ax = mSelX0, ay = mSelY0;
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (mDragFloat) {
+                mDirty |= mFloatX != mx - mDragDX || mFloatY != my - mDragDY;
                 mFloatX = mx - mDragDX, mFloatY = my - mDragDY;
                 mChanged = true;
             } else if (mSelecting) {
@@ -1019,11 +1107,8 @@ void Painter::canvas(ImVec2 size, Preview3D& preview) {
     ImVec2 const      ts   = ImGui::CalcTextSize(info.c_str());
     dl->AddText({origin.x + size.x - ts.x - 8, origin.y + size.y - ts.y - 6}, ore::color::TextDim, info.c_str());
     { // the mouse buttons, behind a "(?)" in the corner
-        ImVec2 const qs = ImGui::CalcTextSize("(?)");
-        ImVec2 const q0{origin.x + 8, origin.y + size.y - ts.y - 6};
-        dl->AddText(q0, ore::color::TextDim, "(?)");
-        ImVec2 const m = ImGui::GetIO().MousePos;
-        if (m.x >= q0.x && m.x <= q0.x + qs.x && m.y >= q0.y && m.y <= q0.y + qs.y && ImGui::IsWindowHovered()) {
+        dl->AddText(hintAt, ore::color::TextDim, "(?)");
+        if (onHint) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) openManual("paint");
             ImGui::BeginTooltip();

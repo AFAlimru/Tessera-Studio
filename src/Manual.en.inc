@@ -7,24 +7,41 @@ Tessera Studio makes Tessera resource packs: block models, connected textures, i
 ## Start from nothing
 - File → New pack (`Ctrl+N`): give it a name, a description and a place.
 - **+ Import textures** (`Ctrl+I`) puts PNG files in the pack; you can also drop PNG files on the window.
+- If the pack already has a different picture of the same name, Studio asks whether to keep both or replace it. Names in other scripts become `texture`, `texture_2`… (the game only takes lower-case letters, digits and underscores).
 - **+ Add block** (`Ctrl+B`): pick a vanilla block, a shape (same on all sides, column, top/bottom/side, with a front, cross for plants, or a custom model) and a texture for each slot.
 
 ## Open a pack
 - File → Open folder (`Ctrl+O`) or Open .mcpack; folders, `.mcpack` and `.zip` files can also be dropped on the window.
 - A `.mcpack` can only be viewed; to edit it, use File → Unpack to a folder… first.
+- Opening another pack while something is unsaved asks first whether to save it.
 - The start page lists recent packs.
 
 ## Saving and exporting
 - Changes to models, states and paintings are saved into the pack folder's files. Paintings can save by themselves (Settings).
 - When another program changes the pack's files, Studio reloads by itself (can be turned off in Settings; `F5` reloads by hand).
-- File → Export .mcpack (`Ctrl+E`) makes a file the game can import.
+- If another program changes a model you also changed in Studio, the version from outside is kept; `Ctrl+Z` brings yours back.
+- File → Export .mcpack (`Ctrl+E`) puts the pack into one file. It needs the Tessera mod: put it in the game's `mods/Tessera/resourcepacks/` folder and reload the packs. Importing it with a double click does nothing, and anyone you share it with needs Tessera too.
+- Changes that are not saved are not exported; they are listed afterwards. If a file cannot be read nothing is exported, and an older exported file stays as it was.
 
 > No vanilla files need preparing: Studio reads vanilla pictures from the installed Bedrock game (LeviLauncher or the Xbox app). If it is not found, set its folder in Settings → Vanilla assets.
+
+## Exporting a web preview
+
+File → Export web preview… makes one `.html` file of the blocks the pack changes. Anyone can open it in Chrome, Edge or Firefox, without Studio, the mod or the internet.
+
+- On the page you can search the blocks, switch their states, turn them and zoom, and see the item icons the pack changes. Its text comes in 繁體中文, 简体中文 and English.
+- Include every block, only the one shown, or tick the ones you want. The file's size is shown before you save.
+- Faces the pack has no picture for use the game's own; the dialog lists them. To leave those out, tick "Replace the game's own pictures with a plain colour".
+- Anyone with the file can take the pictures out of it, so share only packs you may share.
+- The page does not show connected textures, light maps or rules from `state_textures.json`; an animated texture shows its first frame. Grass and leaves have fixed colours.
 )md")
 
 M("layout", "The window and layouts", R"md(
 ## Modes
-The tabs at the top right switch the working mode. Each mode has its own layout, remembered separately:
+The top right holds three groups; resting the mouse on Make or Extras opens a menu of their modes, so one click changes the mode. The menu closes when the mouse leaves or with `Esc`; clicking the group keeps it open. With one menu open, moving over the other group switches to it. Each mode has its own layout, remembered separately:
+- **Make**: Edit, Model, Paint.
+- **Extras**: Connected, Item icons, Light.
+- **In game**: one click.
 - **Edit**: choose blocks, see them in 3D, change state settings and textures.
 - **Model**: a big 3D view, the parts list and the UV editor.
 - **Paint**: a big canvas, tools, colours and layers.
@@ -56,12 +73,12 @@ M("preview", "The 3D view", R"md(
 - Click: pick that face; its texture shows on the right. `Esc` clears the pick.
 
 ## Buttons at the top right
-- **3D / Unfolded**: Unfolded lays the block's face textures out flat.
+- **3D / Unfolded**: Unfolded lays the block's face textures out flat; animated textures play there too.
 - **Camera**: front, side, top, angle.
 - Hover the "?" at the bottom right for the controls; click it to open this chapter.
 
 ## Dropping things on the view
-- Drag a picture from the textures list onto a face to make that face use it.
+- Drag a picture from the textures list onto a face to make that face use it. One of Bedrock's vanilla pictures is first copied into the pack's `block/` folder.
 - Drag a model from the models list onto the view to make the shown block state use it.
 
 > The View menu switches 3D / Unfolded and cameras and shows or hides the XYZ axes and compass; the ground grid and block outline are in Settings → Preview.
@@ -75,23 +92,29 @@ M("edit", "Edit: blocks and textures", R"md(
 ## Textures
 - Click a face in the view: Details on the right shows its texture, where it comes from (this pack or vanilla) and which blocks use it.
 - **Edit** opens it in your image editor; **Replace…** swaps in another PNG; **Show in Explorer**; **Delete** (to the Recycle Bin).
+- Right-click a texture or model in its list and choose **Rename** to give it another name; the files that use it change with it. Vanilla models know the old name only, so do not rename a picture that replaces a vanilla one.
 - Editing or replacing a vanilla picture first puts the pack's own copy in the pack; the game itself is never changed.
 - When several faces share a picture, **Change only this face** gives this face a copy of its own.
+- The textures list starts with the shown block's pictures (vanilla ones too); the rest are grouped as blocks, items, entities, connected textures and item icons, Bedrock pictures and other, each folding away. Each picture says which block it belongs to and whether it is a normal map, specular map or vanilla; the search also finds block names.
+- Faces of vanilla blocks (stone, say) can be painted too: the picture is saved as the pack's Bedrock texture `textures/blocks/….png`, which the game uses by itself.
 - **+ New texture** in the textures list makes a blank picture. Double-click a picture in the list to open it on the canvas; its right-click menu has Paint, Open in another program, Open .mcmeta (animation) and more.
 
 ## JSON
 - The "{} JSON" buttons next to state settings and models, and JSON files in Folder, open in the JSON panel to read or change. Errors point at the line; fix them to save.
+- If the file changes elsewhere while you are typing, Studio asks: Keep mine or Load the new one.
 )md")
 
 M("states", "Block states", R"md(
 With a block chosen, Block states in Details decides which model each state uses and how it is turned.
+Undo or `Ctrl+Z` takes a change back.
 
 - **Model**: the model of this state; click to choose another.
 - **X turn / Y turn**: 0, 90, 180 or 270 degrees.
-- **uvlock**: Tessera does not apply it yet; in game textures turn with the model.
+- **uvlock**: the textures keep their direction in the world while the model turns, as in Java. Stairs use it so their planks all run the same way.
 - **+ Random alternative**: several models for one state, picked at random by the game; a bigger **Weight** shows up more often.
 - **Copy setting / Paste setting**: moves this state's setting to another state.
 - **Apply to other directions**: a setting for one facing, turned to fit the other facings.
+- Right-click a block in the list and choose **Take out of the pack**: its state file goes to the Recycle Bin and the vanilla block is back; models and textures stay. `Ctrl+Z` undoes it.
 - **One entry per state**: when one entry covers many states, splits it so each can be changed.
 - For a vanilla block not yet in the pack, press **Add to the pack to edit**.
 )md")
@@ -120,7 +143,8 @@ Model mode is for making models: a big 3D view, the parts list and the UV editor
 - **Quick placing** in the Parts panel: for each axis, To west / Middle / To east (Y: To bottom / Middle / To top; Z: To north / Middle / To south) puts the part against that side of the block or in its middle in one click; the pivot moves with it.
 
 ## Rotation
-- A part turns around one axis at a time, at most ±45 degrees in 22.5-degree steps (a limit of the game's model format).
+- A part turns around one axis at a time. The buttons and the ring go in 22.5-degree steps; type any other angle in the Parts panel.
+- Tessera draws any angle. If the pack is for Java Edition too, angles between the 22.5 steps need 1.21.6, and more than 45 degrees needs 1.21.11.
 - **Rescale with the angle** enlarges a turned part to fill its original extent.
 
 ## Extrude a picture into 3D
@@ -155,11 +179,13 @@ Paint mode: a big canvas, tools, colours, layers, the textures list and a small 
 - **Brush** size (`[` `]`), **Mirror**.
 - **Whole picture / Selection**: Flip H, Flip V, Rotate 90°, Copy, Cut, Paste, Select all.
 - Pictures copied in other programs can be pasted; drag the paste into place and press `Enter`.
-- `Ctrl+S` saves, `Ctrl+Z` / `Ctrl+Y` undo and redo, `Delete` clears the selection.
+- `Ctrl+S` saves, `Ctrl+Z` / `Ctrl+Y` undo and redo, `Delete` clears the selection. Moving the face's area and changes to the layers are undone here too, in the order you made them.
 - **Open in another program** hands the picture to your usual image editor.
 
 ## Colours
-- A colour picker, recently used colours and the colours in this picture; side by side when the panel is wide enough.
+- On the left a colour picker, with HEX, RGB (0–255, with alpha) and HSV values to type in below it. HEX takes `#RRGGBB`, `#RRGGBBAA` and the short `#RGB`; anything else leaves the colour as it was.
+- On the right the **swatches** (+ Add this colour keeps it for the pack; right-click a swatch to take it out), the 16 **recent** colours and the **colours in this picture**.
+- They sit side by side when the panel is wide enough.
 
 ## Arranging the panels
 - Every panel's tab can be dragged elsewhere, joined with others as tabs or floated.
@@ -175,15 +201,16 @@ A layer is a see-through picture over a face, painted on its own; the picture be
 - **+ Layer on the whole part**: every face of the part gets a layer, lined up with the picture below.
 - **Up / Down**, rename, hide in Studio only (the pack is unchanged).
 - **Merge down**: paints this layer into the picture below (only where it shows), then removes the layer. Everything else using that picture changes too.
-- **Make it a part of its own**: no longer a layer but an ordinary part you can move separately.
+- **Make it a part of its own**: no longer a layer but an ordinary part you can move separately. The list then shows that part's own picture, with the part's name beside it.
 - **Delete layer**: removes it from the model; its PNG stays in the pack.
 - **Show the other layers on the canvas** lets you paint while seeing what is below.
+- `Ctrl+Z` undoes each of these; undoing a merge also gives the picture below its old look back.
 )md")
 
 M("anim", "Animations", R"md(
 An animation is a column of frames, top to bottom, in one picture, plus a `.mcmeta` with the timing.
 
-- Only square pictures can be animated. **Make it move…** adds a second frame and opens the Frames panel.
+- Only square pictures can be animated. **Make it move…** adds a second frame and opens the Frames panel. Bedrock's own pictures (`textures/blocks/…`) cannot be animated here: the game reads no `.mcmeta` for them.
 - **+ Blank frame / Duplicate / Earlier / Later / Delete frame**.
 - **Each frame** is in game ticks (20 per second).
 - **Interpolate**: the game blends smoothly from frame to frame; playing here shows it too.
@@ -245,10 +272,11 @@ Item icons mode makes OptiFine custom item icons (CIT): an item gets another ico
 - Below, two slots side by side: **Vanilla** is the icon with no rule, **In game** the icon Tessera shows, with the rule file it comes from; with no rule fully matching, the vanilla icon stays. A rule with a 3D model also shows the model beside them, to turn and look at.
 - **Wear bar** (when a rule of the item looks at wear): left is new, right nearly broken; each stretch's colour and icon show which rule it gets, grey is the vanilla icon. Drag it to change the wear.
 - **Rules for this item** lists every rule that names the item, in checking order. Each condition is a tag: a green tick is met, a red cross is not. The rule the game uses is marked; rules after it that also match are marked yellow because they are never reached. Raise a rule's priority to put it first.
+- Studio cannot test the conditions marked "?" (the off hand or the item's lore, for example); check those in the game.
 
 ## The rule's settings
 - At the top is the rule's icon; **Paint icon** opens it in Paint mode, starting from the vanilla icon when the picture does not exist yet. The icon is a **Picture** or a **3D model**: a 3D model is solid in the hand, and its slot icon is drawn from the model the way the game draws it. For a 3D model, pick one of the pack's models, type its name, or press **Make 3D from the icon** to turn the current icon into a model one pixel deep, then **Edit in Model mode** to shape it further.
-- **Settings** tab: items, icon picture, name (any / exact / pattern / regex; the last two can ignore case), wear, count, enchantments and levels, potions, priority. Grey "e.g. …" text in a field is only an example, not a value. Save writes the file back and keeps lines it does not know.
+- **Settings** tab: items, icon picture, name (any / exact / pattern / regex; the last two can ignore case), wear, count, enchantments and levels, potions, priority. Grey "e.g. …" text in a field is only an example, not a value. Save changes only the lines whose value changed and leaves the rest as written. Changes you have not saved are kept when you look at another rule; its name then has a `*`.
 - Wear can be points or a share: `0-50` is 0 to 50 points worn, `50%-100%` half worn or more, `100-` 100 points and up. 0 is new.
 - **Raw** tab: edit the `.properties` text.
 - **Delete rule…**: the rule file and its icon go to the Recycle Bin; an icon other rules use stays.
@@ -291,19 +319,30 @@ Light mode sets each picture's shader maps and lights the view with the game's s
 M("game", "In game and the live link", R"md(
 ## In game
 - In game mode shows what Tessera bakes for the game, updated after saving. It can only be looked at, not changed.
+- A block the pack only gives new textures (stairs, leaves, grass) keeps its vanilla shape in the game and gets the biome's colour; it is drawn that way here. An animated texture shows only its first frame on these blocks here; in the game it moves (Tessera 1.3.2 or newer).
 
 ## Preview in the game
 - File → Preview in the game: choose a game with Tessera (a LeviLauncher instance with `mods/Tessera`). The pack is linked into that game's Tessera pack folder (not copied).
 - Saved changes go to the game when you press **Apply to the game** at the top; it reloads in the world within a few seconds and pauses meanwhile.
 - **Apply every save at once** is possible, but each save reloads everything, which is less stable.
 - An older Tessera does not reload by itself: update it, or press `F3+R` in the world.
+
+## Game check
+Once a game is linked, the Game check panel shows what happens there (Tessera 1.3.0 or newer).
+- At the top: whether the game is running, in the menus, in a world or loading. Reload has the game reload the packs now.
+- **Follow the block in the game**: look at a block in the world and press `F3+S`; Studio picks that block in the state it is in (facing, powered and so on), ready to edit. Turn it off to stay where you are.
+- **The game's picture**: Take a picture captures the game's window; After every load takes one after each reload. Drag the panel beside the 3D view to compare. The game's window must not be minimized; while the game is loading and does not answer, the picture comes once it does.
+- **Last load**: how many rules, connected textures and item icons the game took in, and the warnings and errors it logged while loading. They come from every pack switched on in the game, not only the one being edited, and are listed as the game wrote them. When a message names a file of this pack, Open shows it in the JSON panel.
 )md")
 
 M("check", "Check", R"md(
-The Check tab lists problems found while baking and textures that cannot be found; look at it before exporting.
+The Check tab lists problems in the blocks, rules and item definitions; look at it before exporting. The lower right corner also says how many there are; click it to open this tab.
 
 - At the top: how many rules, blocks and textures there are.
-- **Problems**: mistakes in settings, missing models and anything else the bake found.
+- **Problems in the blocks**: mistakes in settings, missing models and anything else the bake found.
+- **Problems in rules and other files**: mistakes in connected textures, item icon rules and item definitions, or pictures and models they cannot find. Click a file name to open it.
+- **Blocks that keep the game's shape**: fences, walls, bars, chorus plants and a few more. The game draws them with its own shape and texture, so changes here have no effect (connected textures still work).
+- Mob models (`optifine/cem`) and sounds are not checked.
 - **Textures not found**: pictures neither the pack nor the game has; they show as magenta checks in the view. Click a name to show that texture in Details.
 )md")
 

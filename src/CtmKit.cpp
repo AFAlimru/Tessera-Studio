@@ -1,5 +1,7 @@
 #include "CtmKit.h"
 
+#include "RuleLines.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -486,24 +488,7 @@ java::Image wallPicture(ctm::Method m, std::vector<java::Image> const& tiles, ja
 
 namespace {
 
-std::map<std::string, std::string> keysOf(std::string const& text) {
-    std::map<std::string, std::string> out;
-    std::istringstream                 in(text);
-    for (std::string line; std::getline(in, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto const s = line.find_first_not_of(" \t");
-        if (s == std::string::npos || line[s] == '#' || line[s] == '!') continue;
-        auto const eq = line.find_first_of("=:", s);
-        if (eq == std::string::npos) continue;
-        std::string k = line.substr(s, eq - s), v = line.substr(eq + 1);
-        while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-        auto const vs = v.find_first_not_of(" \t");
-        v             = vs == std::string::npos ? "" : v.substr(vs);
-        while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
-        out[k] = v;
-    }
-    return out;
-}
+std::vector<RuleLine> linesOf(std::string const& text) { return ruleLines(text, "=", " "); }
 
 std::string facesText(uint8_t faces) {
     if (faces == ctm::kAllDirs || faces == 0) return {};
@@ -517,7 +502,9 @@ std::string facesText(uint8_t faces) {
 } // namespace
 
 Form formOf(ctm::Rule const& rule, std::string const& text) {
-    auto const k = keysOf(text);
+    std::map<std::string, std::string> k;
+    for (auto const& l : linesOf(text))
+        if (!l.key.empty()) k[l.key] = l.value;
     auto       v = [&](char const* key) {
         auto it = k.find(key);
         return it == k.end() ? std::string{} : it->second;
@@ -540,11 +527,13 @@ Form formOf(ctm::Rule const& rule, std::string const& text) {
     return f;
 }
 
-std::string writeForm(Form const& f, std::string const& oldText) {
+namespace {
+
+std::vector<std::pair<std::string, std::string>> valuesOf(Form const& f) {
     bool const repeat = f.method == ctm::Method::Repeat || f.method == ctm::Method::OverlayRepeat;
     bool const random = f.method == ctm::Method::Random || f.method == ctm::Method::OverlayRandom;
     int const  defaultConnect = f.matchTiles.empty() ? 0 : 1;
-    std::vector<std::pair<std::string, std::string>> want = {
+    return {
         {"method", ctm::methodName(f.method)},
         {"tiles", f.tiles},
         {"matchBlocks", f.matchBlocks},
@@ -560,28 +549,29 @@ std::string writeForm(Form const& f, std::string const& oldText) {
         {"biomes", f.biomes},
         {"heights", f.heights},
     };
+}
+
+} // namespace
+
+std::string writeForm(Form const& f, std::string const& oldText) {
+    auto const            want = valuesOf(f);
+    std::string           error;
+    auto const            rule = ctm::parse("a.properties", oldText, error);
+    auto const            had  = rule ? valuesOf(formOf(*rule, oldText)) : std::vector<std::pair<std::string, std::string>>{};
     std::set<std::string> done;
-    std::string           out;
-    std::istringstream    in(oldText);
-    for (std::string line; std::getline(in, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto const s  = line.find_first_not_of(" \t");
-        auto const eq = s == std::string::npos ? std::string::npos : line.find_first_of("=:", s);
-        if (s != std::string::npos && line[s] != '#' && line[s] != '!' && eq != std::string::npos) {
-            std::string k = line.substr(s, eq - s);
-            while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-            auto it = std::find_if(want.begin(), want.end(), [&](auto const& w) { return w.first == k; });
-            if (it != want.end()) {
-                done.insert(k);
-                if (!it->second.empty()) out += k + "=" + it->second + "\n";
-                continue;
+    std::vector<RuleLine> lines = linesOf(oldText);
+    bool const            crlf  = oldText.find("\r\n") != std::string::npos;
+    auto const            same  = [&](size_t i) { return i < had.size() && had[i].second == want[i].second; };
+    for (auto& l : lines)
+        for (size_t i = 0; i < want.size(); ++i)
+            if (l.key == want[i].first && !same(i)) {
+                bool const again = !done.insert(l.key).second;
+                l.raw = again || want[i].second.empty() ? std::string{} : l.key + "=" + want[i].second + (crlf ? "\r\n" : "\n");
             }
-        }
-        out += line + "\n";
-    }
-    for (auto const& [k, v] : want)
-        if (!done.contains(k) && !v.empty()) out += k + "=" + v + "\n";
-    return out;
+    std::vector<std::string> add;
+    for (size_t i = 0; i < want.size(); ++i)
+        if (!same(i) && !done.contains(want[i].first) && !want[i].second.empty()) add.push_back(want[i].first + "=" + want[i].second);
+    return joinLines(lines, add, crlf);
 }
 
 } // namespace tessera::studio::ctmkit

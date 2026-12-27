@@ -1,5 +1,8 @@
 #include "Updater.h"
 
+#include "PackKit.h"
+#include "StudioText.h"
+
 #include "core/java/ZipAssets.h"
 
 #include <nlohmann/json.hpp>
@@ -65,22 +68,22 @@ bool httpGet(std::string const& url, std::function<void(char const*, size_t)> co
     uc.lpszUrlPath = path, uc.dwUrlPathLength = DWORD(std::size(path));
     wchar_t extra[4096]{};
     uc.lpszExtraInfo = extra, uc.dwExtraInfoLength = DWORD(std::size(extra));
-    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return error = "bad address", false;
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return error = T().updErrAddress, false;
     Handle session{WinHttpOpen(L"TesseraStudio-Updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
-    if (!session.h) return error = "WinHttpOpen", false;
+    if (!session.h) return error = T().updErrConnect, false;
     WinHttpSetTimeouts(session.h, 10000, 10000, 15000, 30000);
     Handle conn{WinHttpConnect(session.h, host, uc.nPort, 0)};
-    if (!conn.h) return error = "cannot connect", false;
+    if (!conn.h) return error = T().updErrConnect, false;
     std::wstring const target = std::wstring(path) + extra;
     Handle req{WinHttpOpenRequest(conn.h, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                   uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)};
-    if (!req.h) return error = "cannot open request", false;
+    if (!req.h) return error = T().updErrConnect, false;
     wchar_t const* headers = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
     if (!WinHttpSendRequest(req.h, headers, DWORD(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(req.h, nullptr))
-        return error = std::format("no answer ({})", GetLastError()), false;
+        return error = tr(T().updErrNoAnswer, GetLastError()), false;
     DWORD status = 0, len = sizeof(status);
     WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX);
-    if (status != 200) return error = std::format("HTTP {}", status), false;
+    if (status != 200) return error = tr(T().updErrHttp, status), false;
     uint64_t total = 0;
     {
         wchar_t cl[32]{};
@@ -91,7 +94,7 @@ bool httpGet(std::string const& url, std::function<void(char const*, size_t)> co
     std::vector<char> buf(64 * 1024);
     for (;;) {
         DWORD got = 0;
-        if (!WinHttpReadData(req.h, buf.data(), DWORD(buf.size()), &got)) return error = "download broke off", false;
+        if (!WinHttpReadData(req.h, buf.data(), DWORD(buf.size()), &got)) return error = T().updErrBroke, false;
         if (got == 0) break;
         sink(buf.data(), got);
         done += got;
@@ -107,7 +110,7 @@ std::optional<std::string> readAll(std::string const& feedOrFile, std::string& e
         return out;
     }
     std::ifstream in(fs::path(wide(feedOrFile)), std::ios::binary);
-    if (!in) return error = "cannot read " + feedOrFile, std::nullopt;
+    if (!in) return error = tr(T().updErrRead, feedOrFile), std::nullopt;
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
@@ -160,20 +163,20 @@ std::optional<std::vector<Release>> fetchReleases(std::string const& feed, std::
     auto text = readAll(feed, error);
     if (!text) return std::nullopt;
     auto const j = nlohmann::json::parse(*text, nullptr, false);
-    if (!j.is_array()) return error = "unexpected answer", std::nullopt;
+    if (!j.is_array()) return error = T().updErrAnswer, std::nullopt;
     std::vector<Release> out;
     for (auto const& r : j) {
-        if (!r.is_object() || r.value("draft", false)) continue;
+        if (!r.is_object() || valueOr(r, "draft", false)) continue;
         Release rel;
-        rel.tag        = r.value("tag_name", std::string{});
+        rel.tag        = valueOr(r, "tag_name", std::string{});
         rel.version    = rel.tag.starts_with('v') ? rel.tag.substr(1) : rel.tag;
-        rel.name       = r.value("name", rel.tag);
-        rel.notes      = r.value("body", std::string{});
-        rel.page       = r.value("html_url", std::string{});
-        rel.prerelease = r.value("prerelease", false);
+        rel.name       = valueOr(r, "name", rel.tag);
+        rel.notes      = valueOr(r, "body", std::string{}); // null when it has no notes
+        rel.page       = valueOr(r, "html_url", std::string{});
+        rel.prerelease = valueOr(r, "prerelease", false);
         if (r.contains("assets") && r["assets"].is_array())
             for (auto const& a : r["assets"])
-                if (a.value("name", std::string{}).ends_with("-win-x64.zip")) rel.asset = a.value("browser_download_url", std::string{});
+                if (valueOr(a, "name", std::string{}).ends_with("-win-x64.zip")) rel.asset = valueOr(a, "browser_download_url", std::string{});
         if (!rel.tag.empty() && !rel.asset.empty()) out.push_back(std::move(rel));
     }
     std::sort(out.begin(), out.end(), [](Release const& a, Release const& b) { return compareVersions(a.version, b.version) > 0; });
@@ -197,15 +200,15 @@ bool install(Release const& r, std::function<void(uint64_t, uint64_t)> const& pr
     fs::path const zip = dir / "update.zip";
     if (isWeb(r.asset)) {
         std::ofstream out(zip, std::ios::binary | std::ios::trunc);
-        if (!out) return error = "cannot write the download", false;
+        if (!out) return error = T().updErrWrite, false;
         if (!httpGet(r.asset, [&](char const* p, size_t n) { out.write(p, std::streamsize(n)); }, progress, error)) return false;
     } else {
         fs::copy_file(fs::path(wide(r.asset)), zip, fs::copy_options::overwrite_existing, ec);
-        if (ec) return error = "cannot read " + r.asset, false;
+        if (ec) return error = tr(T().updErrRead, r.asset), false;
         if (progress) progress(1, 1);
     }
     java::ZipAssets z(zip, "");
-    if (!z.ok()) return error = "the download is not a zip", false;
+    if (!z.ok()) return error = T().updErrZip, false;
     std::optional<std::string> exe;
     std::vector<std::pair<std::string, std::string>> docs; // name, bytes
     for (auto const& name : z.list("")) {
@@ -215,26 +218,28 @@ bool install(Release const& r, std::function<void(uint64_t, uint64_t)> const& pr
         else if (auto d = n.find("/docs/"); d != std::string::npos && n.ends_with(".md"))
             if (auto b = z.read(name)) docs.emplace_back(n.substr(d + 6), std::move(*b));
     }
-    if (!exe || exe->size() < 1024) return error = "no TesseraStudio.exe in the download", false;
+    if (!exe || exe->size() < 1024) return error = T().updErrNoExe, false;
     { // the same program again would only restart forever
         std::ifstream in(exePath(), std::ios::binary);
         std::string   mine((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (mine == *exe) return error = "the download is this same version", false;
+        if (mine == *exe) return error = T().updErrSame, false;
     }
     fs::path const self = exePath(), fresh = fs::path(self).concat(L".new"),
                    aside = self.parent_path() / std::format(L"TesseraStudio.old-{}.exe", GetTickCount64());
     {
         std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
         out.write(exe->data(), std::streamsize(exe->size()));
-        if (!out) return error = "cannot write next to the program (no permission?)", false;
+        if (!out) return error = T().updErrPermission, false;
     }
     if (!MoveFileExW(self.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DWORD const moveError = GetLastError();
         fs::remove(fresh, ec);
-        return error = std::format("cannot move the program aside ({})", GetLastError()), false;
+        return error = tr(T().updErrAside, moveError), false;
     }
     if (!MoveFileExW(fresh.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DWORD const moveError = GetLastError();
         MoveFileExW(aside.c_str(), self.c_str(), MOVEFILE_REPLACE_EXISTING); // put it back
-        return error = std::format("cannot put the new program in place ({})", GetLastError()), false;
+        return error = tr(T().updErrPlace, moveError), false;
     }
     fs::path const docDir = self.parent_path() / "docs";
     if (!docs.empty() && fs::exists(docDir, ec))

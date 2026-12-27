@@ -1,6 +1,10 @@
 #include "CitKit.h"
 
+#include "RuleLines.h"
+
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <climits>
 #include <format>
 #include <set>
@@ -18,7 +22,7 @@ std::vector<RuleFile> loadRules(java::Assets const& pack) {
         RuleFile f;
         f.path = path;
         if (auto t = pack.read(path)) f.text = *t;
-        f.rule = cit::parse(path, f.text, f.error);
+        f.rule = cit::parse(path, f.text, f.error, [&](std::string const& p) { return pack.read(p).has_value(); });
         out.push_back(std::move(f));
     }
     std::stable_sort(out.begin(), out.end(), [](RuleFile const& a, RuleFile const& b) {
@@ -119,41 +123,26 @@ std::string joined(std::vector<std::string> const& v) {
 }
 
 // A key as the parser reads it: no escapes, no "minecraft:".
-std::string plainKey(std::string k) {
-    std::string out;
-    for (char c : k)
-        if (c != '\\') out += c;
+std::string plainKey(std::string const& k) {
+    std::string out = cit::unescape(k);
     if (auto at = out.find("minecraft:"); at != std::string::npos) out.erase(at, 10);
     return out;
 }
 
-struct Line {
-    std::string raw, value; // the key as written, its value
-};
-std::map<std::string, Line> keysOf(std::string const& text) {
-    std::map<std::string, Line> out;
-    std::istringstream          in(text);
-    for (std::string line; std::getline(in, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto const s = line.find_first_not_of(" \t");
-        if (s == std::string::npos || line[s] == '#' || line[s] == '!') continue;
-        auto const eq = line.find('=', s);
-        if (eq == std::string::npos) continue;
-        std::string k = line.substr(s, eq - s), v = line.substr(eq + 1);
-        while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-        auto const vs = v.find_first_not_of(" \t");
-        v             = vs == std::string::npos ? "" : v.substr(vs);
-        while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
-        out[plainKey(k)] = {k, v};
+// What unescape() takes back. Other scripts stay as they are (these files are read as UTF-8).
+std::string escaped(std::string const& v) {
+    std::string out;
+    for (char c : v) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\t') out += "\\t";
+        else if (c == ' ' && out.empty()) out += "\\ ";
+        else out += c;
     }
     return out;
 }
 
-// The keys each field may be written under; the first is used for a new line.
-struct Field {
-    std::vector<std::string> keys;
-    std::string              value;
-};
+std::vector<RuleLine> linesOf(std::string const& text) { return ruleLines(text, "=: \t", ""); }
 
 } // namespace
 
@@ -228,7 +217,7 @@ std::vector<Check> explain(cit::Rule const& r, Stack const& s) {
         if (r.name->kind == cit::NameMatch::Kind::Regex) want = "regex: " + want;
         out.push_back({Check::What::Name, alone([&](cit::Rule& o) { o.name = r.name; }), want});
     }
-    if (!r.damage.empty()) out.push_back({Check::What::Damage, alone([&](cit::Rule& o) { o.damage = r.damage; }), rangesText(r.damage)});
+    if (!r.damage.empty()) out.push_back({Check::What::Damage, alone([&](cit::Rule& o) { o.damage = r.damage, o.damageMask = r.damageMask; }), rangesText(r.damage)});
     if (!r.stackSize.empty())
         out.push_back({Check::What::Count, alone([&](cit::Rule& o) { o.stackSize = r.stackSize; }), rangesText(r.stackSize)});
     if (!r.enchantmentIds.empty() || !r.enchantmentLevels.empty()) {
@@ -241,6 +230,14 @@ std::vector<Check> explain(cit::Rule const& r, Stack const& s) {
                        want});
     }
     if (!r.potions.empty()) out.push_back({Check::What::Potion, alone([&](cit::Rule& o) { o.potions = r.potions; }), joined(r.potions)});
+    if (r.hand != cit::Hand::Any) out.push_back({Check::What::Hand, r.hand == cit::Hand::Main, r.hand == cit::Hand::Off ? "off" : "main", r.hand == cit::Hand::Main}); // (a slot counts as the main hand)
+    for (auto const& c : r.conditions) { // lore, trims, fireworks...: the test stack has wear, a name, enchantments and a potion only
+        static std::set<std::string> const kTold = {"custom_name", "damage", "max_damage", "enchantments", "stored_enchantments", "potion_contents"};
+        std::string const&                 v     = c.value.text;
+        out.push_back({Check::What::Other, alone([&](cit::Rule& o) { o.conditions = {c}; }),
+                       c.path + (c.value.kind == cit::ValueMatch::Kind::Exists ? (c.value.exists ? " exists" : " exists:false") : (c.value.negate ? "=!" : "=") + v),
+                       kTold.contains(c.path.substr(0, c.path.find('.')))});
+    }
     return out;
 }
 
@@ -265,24 +262,56 @@ std::string handDisplay(bool held) {
   "fixed": {"rotation": [0, 180, 0]}})";
 }
 
+namespace {
+
+// The keys a field may be written under; the first is used for a new line.
+constexpr int kFields = 10;
+std::array<std::vector<std::string>, kFields> const& fieldKeys() {
+    static std::array<std::vector<std::string>, kFields> const keys = {{
+        {"items", "matchItems"},
+        {"texture"},
+        {"model"},
+        {"damage"},
+        {"stackSize", "stack_size", "amount"},
+        {"enchantmentIDs", "enchantments"},
+        {"enchantmentLevels", "enchantment_levels"},
+        {"nbt.display.Name", "components.custom_name"},
+        {"nbt.Potion", "components.potion_contents.potion", "components.potion_contents"},
+        {"weight", "cit_weight", "citWeight"},
+    }};
+    return keys;
+}
+
+std::array<std::string, kFields> valuesOf(Form const& f) {
+    std::string name;
+    if (f.nameKind == 1) name = f.name;
+    else if (f.nameKind == 2) name = (f.nameIgnoreCase ? "ipattern:" : "pattern:") + f.name;
+    else if (f.nameKind == 3) name = (f.nameIgnoreCase ? "iregex:" : "regex:") + f.name;
+    return {f.items, f.texture, f.model, f.damage, f.stackSize, f.enchantIds, f.enchantLevels, name, f.potions, f.weight ? std::to_string(f.weight) : ""};
+}
+
+} // namespace
+
 Form formOf(std::string const& text) {
-    auto const k = keysOf(text);
-    auto       v = [&](std::initializer_list<char const*> keys) {
-        for (char const* key : keys)
-            if (auto it = k.find(key); it != k.end()) return it->second.value;
+    std::map<std::string, std::string> k;
+    for (auto const& l : linesOf(text))
+        if (!l.key.empty()) k[plainKey(l.key)] = cit::unescape(l.value);
+    auto v = [&](size_t field) {
+        for (auto const& key : fieldKeys()[field])
+            if (auto it = k.find(key); it != k.end() && !it->second.empty()) return it->second;
         return std::string{};
     };
     Form f;
-    f.items         = v({"items", "matchItems"});
-    f.texture       = v({"texture"});
-    f.model         = v({"model"});
-    f.damage        = v({"damage"});
-    f.stackSize     = v({"stackSize"});
-    f.enchantIds    = v({"enchantmentIDs", "enchantments"});
-    f.enchantLevels = v({"enchantmentLevels"});
-    f.potions       = v({"nbt.Potion", "components.potion_contents.potion", "components.potion_contents"});
-    f.weight        = std::atoi(v({"weight"}).c_str());
-    std::string name = v({"nbt.display.Name", "components.custom_name"});
+    f.items         = v(0);
+    f.texture       = v(1);
+    f.model         = v(2);
+    f.damage        = v(3);
+    f.stackSize     = v(4);
+    f.enchantIds    = v(5);
+    f.enchantLevels = v(6);
+    f.potions       = v(8);
+    f.weight        = std::atoi(v(9).c_str());
+    std::string name = v(7);
     if (!name.empty()) {
         f.nameKind = 1;
         auto prefix = [&](std::string_view p, int kind, bool ic) {
@@ -297,46 +326,37 @@ Form formOf(std::string const& text) {
 }
 
 std::string writeForm(Form const& f, std::string const& oldText) {
-    std::string name;
-    if (f.nameKind == 1) name = f.name;
-    else if (f.nameKind == 2) name = (f.nameIgnoreCase ? "ipattern:" : "pattern:") + f.name;
-    else if (f.nameKind == 3) name = (f.nameIgnoreCase ? "iregex:" : "regex:") + f.name;
-    std::vector<Field> want = {
-        {{"items", "matchItems"}, f.items},
-        {{"texture"}, f.texture},
-        {{"model"}, f.model},
-        {{"damage"}, f.damage},
-        {{"stackSize"}, f.stackSize},
-        {{"enchantmentIDs", "enchantments"}, f.enchantIds},
-        {{"enchantmentLevels"}, f.enchantLevels},
-        {{"nbt.display.Name", "components.custom_name"}, name},
-        {{"nbt.Potion", "components.potion_contents.potion", "components.potion_contents"}, f.potions},
-        {{"weight"}, f.weight ? std::to_string(f.weight) : ""},
-    };
-    std::vector<bool>  done(want.size());
-    std::string        out;
-    std::istringstream in(oldText);
-    for (std::string line; std::getline(in, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        auto const s  = line.find_first_not_of(" \t");
-        auto const eq = s == std::string::npos ? std::string::npos : line.find('=', s);
-        if (s != std::string::npos && line[s] != '#' && line[s] != '!' && eq != std::string::npos) {
-            std::string k = line.substr(s, eq - s);
-            while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-            std::string const pk = plainKey(k);
-            auto it = std::find_if(want.begin(), want.end(), [&](Field const& w) { return std::find(w.keys.begin(), w.keys.end(), pk) != w.keys.end(); });
-            if (it != want.end()) {
-                size_t const i = size_t(it - want.begin());
-                if (!done[i] && !it->value.empty()) out += k + "=" + it->value + "\n";
-                done[i] = true;
-                continue;
-            }
+    auto const                want = valuesOf(f), had = valuesOf(formOf(oldText));
+    std::array<bool, kFields> done{};
+    std::vector<RuleLine>     lines = linesOf(oldText);
+    bool const                crlf  = oldText.find("\r\n") != std::string::npos;
+    for (auto& l : lines) {
+        if (l.key.empty()) continue;
+        std::string const pk = plainKey(l.key);
+        for (size_t i = 0; i < kFields; ++i) {
+            auto const& keys = fieldKeys()[i];
+            if (want[i] == had[i] || std::find(keys.begin(), keys.end(), pk) == keys.end()) continue;
+            l.raw = done[i] || want[i].empty() ? std::string{} : l.key + "=" + escaped(want[i]) + (crlf ? "\r\n" : "\n");
+            done[i] = true;
         }
-        out += line + "\n";
     }
-    for (size_t i = 0; i < want.size(); ++i)
-        if (!done[i] && !want[i].value.empty()) out += want[i].keys[0] + "=" + want[i].value + "\n";
-    return out;
+    std::vector<std::string> add;
+    for (size_t i = 0; i < kFields; ++i)
+        if (want[i] != had[i] && !done[i] && !want[i].empty()) add.push_back(fieldKeys()[i][0] + "=" + escaped(want[i]));
+    return joinLines(lines, add, crlf);
+}
+
+std::string lostBackslash(std::string const& text) {
+    for (auto const& l : linesOf(text)) {
+        std::string const& v = l.value;
+        if (v.find("regex:") > 8) continue; // ("regex:", "iregex:", "!raw:regex:")
+        for (size_t i = 0; i < v.size(); ++i)
+            if (v[i] == '\\') {
+                if (i + 1 < v.size() && std::isalpha(static_cast<unsigned char>(v[i + 1])) && v[i + 1] != 'u') return v;
+                ++i;
+            }
+    }
+    return {};
 }
 
 } // namespace tessera::studio::citkit

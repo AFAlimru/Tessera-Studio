@@ -31,6 +31,9 @@ public:
 
     // A picture by its path in the game ("textures/blocks/stone", no extension).
     std::optional<java::Image> image(std::string const& path) const { return decode(path); }
+    // How the game moves a picture (flipbook_textures.json), as a Java .mcmeta ({"animation": ...}); null if it
+    // stands still. By a Java texture name, or "bedrock:<path>".
+    nlohmann::json animation(std::string const& name) const;
     // The six faces (down up north south west east) of a plain cube of this block, as texture names
     // for the TextureStore: "bedrock:textures/blocks/x" from blocks.json, else Java-style guesses.
     std::optional<std::array<std::string, 6>> cubeFaces(std::string const& bedrockName, std::string const& javaBlock) const;
@@ -57,6 +60,7 @@ private:
     std::filesystem::path              mRoot;
     std::map<std::string, std::string> mFiles;   // "textures/blocks/x.png" -> bytes
     std::map<std::string, std::string> mTerrain; // short name -> "textures/blocks/x"
+    std::map<std::string, nlohmann::json>            mFlipbooks; // "textures/blocks/x" -> {"animation": ...}
     std::map<std::string, std::array<std::string, 6>> mBlocks; // block -> short names per face
     std::map<std::string, nlohmann::json>            mGeometry; // "geometry.bed" -> {tw, th, bones}
 };

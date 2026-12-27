@@ -33,7 +33,10 @@ struct Sources {
     std::map<std::string, std::string> const* shapes = nullptr;
 
     std::optional<std::string> readModel(std::string const& name, int* from = nullptr) const; // from: 1 pack 2 jar 3 builtin
+    // from: 1 pack 2 jar 3 Tessera's built-in, given only for a block whose models the pack changes.
     std::optional<std::string> readBlockstate(std::string const& javaBlock, int* from = nullptr) const;
+    // Whether the pack has this model or one it is built on.
+    bool packChanges(std::string const& model) const;
 };
 
 // ---- pictures -------------------------------------------------------------------------------------
@@ -87,6 +90,9 @@ struct Model {
     std::string                        resolve(std::string ref) const; // "#all" -> "block/stone" ("" if unresolved)
 };
 Model loadModel(Sources const& sources, std::string const& name);
+// A model file as JSON that is safe to work with: values of the wrong type (a number in quotes, a name that is a
+// number) are put right, or left out where nothing can be made of them. Null when it is not JSON.
+Json parseModel(std::string const& text);
 
 // ---- blockstates ----------------------------------------------------------------------------------
 
@@ -97,6 +103,7 @@ struct Placement {
     int         x = 0, y = 0;
     bool        uvlock = false;
     int         weight = 1;
+    Json        written; // as in the file: keys Studio does not know are kept
     Json        toJson() const;
     static Placement fromJson(Json const& j);
 };
@@ -107,8 +114,11 @@ struct Blockstate {
     struct Part {
         Json                   when; // null: always
         std::vector<Placement> apply;
+        Json                   written; // its other keys
     };
     std::vector<Part> parts;
+    Json              written; // the file's other keys
+    bool              hadVariants = true;
 
     static std::optional<Blockstate> parse(std::string const& text);
     Json                             toJson() const;
