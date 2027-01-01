@@ -100,7 +100,7 @@ using State = std::map<std::string, std::string>;
 
 struct Placement {
     std::string model;
-    int         x = 0, y = 0;
+    int         x = 0, y = 0, z = 0; // degrees; x first, z last
     bool        uvlock = false;
     int         weight = 1;
     Json        written; // as in the file: keys Studio does not know are kept

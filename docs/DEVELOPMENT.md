@@ -9,6 +9,7 @@ Windows, Visual Studio 2022 build tools, LLVM (clang-cl) and [xmake](https://xma
 ```
 git clone --recursive https://github.com/AFAlimru/Tessera-Studio.git
 cd Tessera-Studio
+powershell -ExecutionPolicy Bypass -File external/Tessera/tools/fetch_structgen.ps1
 xmake f -a x64 -m release -p windows -y
 xmake build -y tessera_studio
 ```
@@ -30,6 +31,7 @@ The released program needs the Microsoft Visual C++ Redistributable (x64): `MSVC
 | `src/WebExport.cpp`, `src/WebDialog.inc` | the web preview: one `.html` made from the baked result, and its dialog |
 | `src/web/viewer.html` | that page (its text, look and WebGL drawing); built into the program by `src/app.rc`. After changing it, touch `src/app.rc` |
 | `src/Updater.cpp` | in-app updating from GitHub releases |
+| `src/Tables.cpp` | the block tables (StructGen's, 870 KB): `xmake.lua` packs them into the program, this writes them to `%LOCALAPPDATA%\TesseraStudio\tables` once per version and loads them |
 | `external/Tessera` | the Tessera mod (submodule): baking, pack formats, UI theme |
 
 ## Command line (also used for testing)

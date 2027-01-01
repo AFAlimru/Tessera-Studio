@@ -54,6 +54,12 @@ void dumpBake(Baked const& baked, fs::path const& file) {
     writeFile(file, out);
 }
 
+// The game has no state for this (the water is a block of its own): it is the dry one's twin.
+bool underWater(State const& state) {
+    auto const it = state.find("waterlogged");
+    return it != state.end() && it->second == "true";
+}
+
 } // namespace
 
 // Returns the share of states that match; details go to the log.
@@ -73,6 +79,7 @@ double compareWithBake(java::Assets const& pack, java::Assets const* jar, Bedroc
         if (!path.ends_with(".json")) continue;
         std::string const block = path.substr(29, path.size() - 29 - 5);
         for (auto const& state : statesOf(block).all) {
+            if (underWater(state)) continue;
             auto [n, s] = bedrockStateOf(block, state);
             sharing[n + "|" + stateKey(s)].insert(block);
         }
@@ -86,10 +93,12 @@ double compareWithBake(java::Assets const& pack, java::Assets const* jar, Bedroc
         // Java states that share one Bedrock state cannot all look as in Java (the game has one shape for them).
         std::map<std::string, int> shared;
         for (auto const& state : statesOf(block).all) {
+            if (underWater(state)) continue;
             auto [n, s] = bedrockStateOf(block, state);
             ++shared[n + "|" + stateKey(s)];
         }
         for (auto const& state : statesOf(block).all) {
+            if (underWater(state)) continue;
             auto [bedName, bedState] = bedrockStateOf(block, state);
             if ((shared[bedName + "|" + stateKey(bedState)] > 1 || sharing[bedName + "|" + stateKey(bedState)].size() > 1) && !std::getenv("STUDIO_COMPARE_ALL")) continue;
             auto it = rules.find(bedName);

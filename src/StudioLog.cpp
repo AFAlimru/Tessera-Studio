@@ -1,11 +1,15 @@
 // The log and string list Tessera's window code (Fonts / OreTheme) expects, outside the game:
 // lines go to %LOCALAPPDATA%\TesseraStudio\studio.log and the debugger.
+#include "Manual.h"
 #include "StudioText.h"
 
+#include "ui/MenuMetrics.h"
+#include "ui/PackTexts.h"
 #include "ui/UiCommon.h"
 
 #include <Windows.h>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +45,27 @@ void write(int level, std::string const& message) {
 } // namespace log
 
 std::vector<std::string> allStrings() { return studio::allTexts(); }
+
+namespace menu {
+// The letters the title font needs: here any of Studio's own words may stand in a title.
+std::array<char const*, 4> titles() {
+    static std::string const all = [] {
+        std::string s = "→";
+        for (char c = ' '; c <= '~'; ++c) s += c;
+        for (auto const& text : studio::allTexts()) s += text;
+        for (auto const lang : {studio::Lang::Hant, studio::Lang::Hans, studio::Lang::En})
+            for (auto const& chapter : studio::manualChapters(lang)) s += chapter.title;
+        return s;
+    }();
+    return {all.c_str(), "", "", ""};
+}
+} // namespace menu
+
+// Tessera times its own window with these; nothing is measured here.
+namespace menumetrics {
+Scope::Scope(std::string_view stage) : mStage(stage) {}
+Scope::~Scope() = default;
+} // namespace menumetrics
 
 } // namespace tessera::ui
 

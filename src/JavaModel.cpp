@@ -59,7 +59,7 @@ std::array<std::array<float, 3>, 4> faceCorners(int face, std::array<float, 3> c
 }
 
 // Blockstate rotation in steps of 90 degrees, around the block's centre (coordinates 0..16).
-std::array<float, 3> placeRotate(std::array<float, 3> p, int xSteps, int ySteps, bool vector) {
+std::array<float, 3> placeRotate(std::array<float, 3> p, int xSteps, int ySteps, int zSteps, bool vector) {
     float c = vector ? 0.f : 8.f;
     float x = p[0] - c, y = p[1] - c, z = p[2] - c;
     for (int i = 0; i < xSteps; ++i) { // north -> down
@@ -69,6 +69,10 @@ std::array<float, 3> placeRotate(std::array<float, 3> p, int xSteps, int ySteps,
     for (int i = 0; i < ySteps; ++i) { // north -> east
         float const nx = -z, nz = x;
         x = nx, z = nz;
+    }
+    for (int i = 0; i < zSteps; ++i) { // up -> east
+        float const nx = y, ny = -x;
+        x = nx, y = ny;
     }
     return {x + c, y + c, z + c};
 }
@@ -375,6 +379,7 @@ Json Placement::toJson() const {
     };
     set("x", was.x == x, x == 0, x);
     set("y", was.y == y, y == 0, y);
+    set("z", was.z == z, z == 0, z);
     set("uvlock", was.uvlock == uvlock, !uvlock, true);
     set("weight", was.weight == weight, weight == 1, weight);
     return j;
@@ -391,6 +396,7 @@ Placement Placement::fromJson(Json const& j) {
     if (auto const m = j.find("model"); m != j.end() && m->is_string()) p.model = normalName(m->get<std::string>());
     p.x = ((number("x", 0) % 360) + 360) % 360;
     p.y = ((number("y", 0) % 360) + 360) % 360;
+    p.z = ((number("z", 0) % 360) + 360) % 360; // since Java 1.21.11
     if (auto const u = j.find("uvlock"); u != j.end() && u->is_boolean()) p.uvlock = u->get<bool>();
     p.weight  = number("weight", 1);
     p.written = j;
@@ -532,7 +538,7 @@ std::vector<Placement> Blockstate::placementsFor(State const& state) const {
 std::vector<std::string> const& javaBlocks() {
     static std::vector<std::string> names = [] {
         std::vector<std::string> v;
-        for (auto const& [k, s] : java::mappings()) v.push_back(k);
+        for (auto const table = java::mappings(); auto const& [k, s] : *table) v.push_back(k);
         return v;
     }();
     return names;
@@ -542,7 +548,8 @@ BlockStates const& statesOf(std::string const& javaBlock) {
     std::lock_guard lock(gStatesMutex);
     if (auto it = gStates.find(javaBlock); it != gStates.end()) return it->second;
     BlockStates bs;
-    auto const& m = java::mappings();
+    auto const  table = java::mappings();
+    auto const& m     = *table;
     if (auto it = m.find(javaBlock); it != m.end()) {
         bool const hasProps = std::any_of(it->second.begin(), it->second.end(), [](auto const& e) { return !e.first.empty(); });
         // The table goes back to old versions of Java: only the newest set of properties is a state of today
@@ -583,13 +590,15 @@ BlockStates const& statesOf(std::string const& javaBlock) {
 }
 
 std::string bedrockNameOf(std::string const& javaBlock) {
-    auto const& m = java::mappings();
+    auto const  table = java::mappings();
+    auto const& m     = *table;
     if (auto it = m.find(javaBlock); it != m.end() && !it->second.empty()) return it->second.begin()->second.name;
     return javaBlock;
 }
 
 std::pair<std::string, State> bedrockStateOf(std::string const& javaBlock, State const& state) {
-    auto const& m = java::mappings();
+    auto const  table = java::mappings();
+    auto const& m     = *table;
     auto        it = m.find(javaBlock);
     if (it == m.end()) return {};
     auto s = it->second.find(stateKey(state));
@@ -649,7 +658,7 @@ Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Pl
         auto const& pl    = placements[pi];
         Model const model = loadModel(sources, pl.model);
         if (!model.found || !model.missing.empty()) out.missingModels.push_back(model.missing.empty() ? pl.model : model.missing);
-        int const xs = pl.x / 90 % 4, ys = pl.y / 90 % 4;
+        int const xs = pl.x / 90 % 4, ys = pl.y / 90 % 4, zs = pl.z / 90 % 4;
         for (size_t ei = 0; ei < model.elements.size(); ++ei) {
             auto const& el = model.elements[ei];
             for (int fi = 0; fi < 6; ++fi) {
@@ -670,16 +679,16 @@ Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Pl
                         p = {nx + el.origin[0], ny + el.origin[1], nz + el.origin[2]};
                     }
                 }
-                for (auto& p : corners) p = placeRotate(p, xs, ys, false);
+                for (auto& p : corners) p = placeRotate(p, xs, ys, zs, false);
                 // Later models (overlays of a multipart) sit a hair outside, as the bake places them,
                 // so a decal in the plane of a face shows on top of it.
                 if (pi > 0) {
-                    auto const nrm = placeRotate({float(kDir[fi][0]), float(kDir[fi][1]), float(kDir[fi][2])}, xs, ys, true);
+                    auto const nrm = placeRotate({float(kDir[fi][0]), float(kDir[fi][1]), float(kDir[fi][2])}, xs, ys, zs, true);
                     for (auto& p : corners)
                         for (size_t a = 0; a < 3; ++a) p[a] += nrm[a] * 0.032f * float(std::min<size_t>(pi, 4));
                 }
                 // The face's direction after both rotations (-1 when tilted).
-                auto const n = placeRotate({float(kDir[fi][0]), float(kDir[fi][1]), float(kDir[fi][2])}, xs, ys, true);
+                auto const n = placeRotate({float(kDir[fi][0]), float(kDir[fi][1]), float(kDir[fi][2])}, xs, ys, zs, true);
                 int        dir = el.rotated && el.angle != 0 ? -1 : dirOf(n[0], n[1], n[2]);
                 std::array<float, 4> uv = face->hasUv ? face->uv : defaultUv(fi, el.from, el.to);
                 std::array<std::array<float, 2>, 4> const uvc{{{uv[0], uv[1]}, {uv[2], uv[1]}, {uv[2], uv[3]}, {uv[0], uv[3]}}};
@@ -692,8 +701,8 @@ Drawn drawPlacements(Sources const& sources, TextureStore& store, std::vector<Pl
                 for (size_t v = 0; v < 4; ++v) {
                     for (size_t a = 0; a < 3; ++a) q.p[v * 3 + a] = corners[v][a] / 16.f;
                     auto c = uvc[(v + 4 - size_t(rot)) % 4]; // "rotation" turns the texture clockwise
-                    if (pl.uvlock && (xs || ys)) { // by the baker's own rule, so both agree
-                        auto const locked = java::lockedUv(fi, xs * 90, ys * 90, c[0], c[1]);
+                    if (pl.uvlock && (xs || ys || zs)) { // by the baker's own rule, so both agree
+                        auto const locked = java::lockedUv(fi, xs * 90, ys * 90, zs * 90, c[0], c[1]);
                         c = {float(locked.first), float(locked.second)};
                     }
                     q.uv[v * 2]     = c[0] / 16.f;

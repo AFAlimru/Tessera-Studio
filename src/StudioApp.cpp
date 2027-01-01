@@ -625,7 +625,7 @@ struct StudioApp::Impl {
     Json                               inheritedParts = Json::array(); // the parts it shows when it has none of its own
     bool                               editOwn = false; // the pack holds it with its own parts
     int                                selPart = -1;
-    Placement                          partPlace; // how the edited model is turned in the view (blockstate x / y)
+    Placement                          partPlace; // how the edited model is turned in the view (blockstate x / y / z)
     std::vector<Json>                  partUndo, partRedo;
     std::map<std::string, std::string> modelOverrides; // shown before it is saved
     MaskedPictures                     gameMasks;      // the game view's grass sides (of `baked`'s pictures)
@@ -1180,7 +1180,7 @@ struct StudioApp::Impl {
         if (!els.is_array() || ctx.base >= int(els.size())) return layerCtx.reset();
         static char const* names[6] = {"down", "up", "north", "south", "west", "east"};
         static std::array<float, 3> const vecs[6] = {{{0, -1, 0}}, {{0, 1, 0}}, {{0, 0, -1}}, {{0, 0, 1}}, {{-1, 0, 0}}, {{1, 0, 0}}};
-        auto const want = unturnVec(vecs[dir], pl.x / 90, pl.y / 90);
+        auto const want = unturnVec(vecs[dir], pl);
         Json const& el  = els[size_t(ctx.base)];
         for (int i = 0; i < 6; ++i)
             if (std::abs(vecs[i][0] - want[0]) + std::abs(vecs[i][1] - want[1]) + std::abs(vecs[i][2] - want[2]) < 0.1f && el.contains("faces") && el["faces"].contains(names[i]))
@@ -3846,7 +3846,7 @@ struct StudioApp::Impl {
         if (!el.contains("faces")) return;
         static char const* names[6] = {"down", "up", "north", "south", "west", "east"};
         static std::array<float, 3> const vecs[6] = {{{0, -1, 0}}, {{0, 1, 0}}, {{0, 0, -1}}, {{0, 0, 1}}, {{-1, 0, 0}}, {{1, 0, 0}}};
-        auto const want = unturnVec(vecs[dir], pl.x / 90, pl.y / 90);
+        auto const want = unturnVec(vecs[dir], pl);
         int        fi   = -1;
         for (int i = 0; i < 6; ++i)
             if (std::abs(vecs[i][0] - want[0]) + std::abs(vecs[i][1] - want[1]) + std::abs(vecs[i][2] - want[2]) < 0.1f && el["faces"].contains(names[i])) fi = i;
@@ -4246,7 +4246,7 @@ struct StudioApp::Impl {
         // Which of the part's faces looks that way, once the blockstate has turned it.
         static char const* names[6] = {"down", "up", "north", "south", "west", "east"};
         static std::array<float, 3> const vecs[6] = {{{0, -1, 0}}, {{0, 1, 0}}, {{0, 0, -1}}, {{0, 0, 1}}, {{-1, 0, 0}}, {{1, 0, 0}}};
-        auto const want = unturnVec(vecs[dir], pl.x / 90, pl.y / 90);
+        auto const want = unturnVec(vecs[dir], pl);
         std::string key;
         for (int i = 0; i < 6; ++i)
             if (std::abs(vecs[i][0] - want[0]) + std::abs(vecs[i][1] - want[1]) + std::abs(vecs[i][2] - want[2]) < 0.1f && el["faces"].contains(names[i])) key = names[i];
@@ -4305,18 +4305,20 @@ struct StudioApp::Impl {
 
     // Blockstate turns in 90 degree steps (x first: north -> down, then y: north -> east), on
     // vectors or on points of the 0..16 box.
-    static std::array<float, 3> turnVec(std::array<float, 3> v, int xs, int ys) {
-        for (int i = 0; i < ((xs % 4) + 4) % 4; ++i) v = {v[0], v[2], -v[1]};
-        for (int i = 0; i < ((ys % 4) + 4) % 4; ++i) v = {-v[2], v[1], v[0]};
+    static std::array<float, 3> turnVec(std::array<float, 3> v, Placement const& by) {
+        for (int i = 0; i < by.x / 90; ++i) v = {v[0], v[2], -v[1]};
+        for (int i = 0; i < by.y / 90; ++i) v = {-v[2], v[1], v[0]};
+        for (int i = 0; i < by.z / 90; ++i) v = {v[1], -v[0], v[2]};
         return v;
     }
-    static std::array<float, 3> unturnVec(std::array<float, 3> v, int xs, int ys) {
-        for (int i = 0; i < ((ys % 4) + 4) % 4; ++i) v = {v[2], v[1], -v[0]};
-        for (int i = 0; i < ((xs % 4) + 4) % 4; ++i) v = {v[0], -v[2], v[1]};
+    static std::array<float, 3> unturnVec(std::array<float, 3> v, Placement const& by) {
+        for (int i = 0; i < by.z / 90; ++i) v = {-v[1], v[0], v[2]};
+        for (int i = 0; i < by.y / 90; ++i) v = {v[2], v[1], -v[0]};
+        for (int i = 0; i < by.x / 90; ++i) v = {v[0], -v[2], v[1]};
         return v;
     }
     std::array<float, 3> turnPoint(std::array<float, 3> p) const {
-        auto v = turnVec({p[0] - 8, p[1] - 8, p[2] - 8}, partPlace.x / 90, partPlace.y / 90);
+        auto v = turnVec({p[0] - 8, p[1] - 8, p[2] - 8}, partPlace);
         return {v[0] + 8, v[1] + 8, v[2] + 8};
     }
 
@@ -4352,18 +4354,17 @@ struct StudioApp::Impl {
         int                  label; // 0 X 1 Y 2 Z, as shown
     };
     Dir handleDir(int axis, int sign) const {
-        int const xs = partPlace.x / 90, ys = partPlace.y / 90;
         Dir       d;
         d.label = axis;
         if (settings.gizmoLocal) { // the model's own axis, turned like the model
             std::array<float, 3> md{0, 0, 0};
             md[size_t(axis)] = float(sign);
-            d.world          = turnVec(md, xs, ys);
+            d.world          = turnVec(md, partPlace);
             d.m = axis, d.ms = float(sign);
         } else { // the world's axis, found in the model
             d.world               = {0, 0, 0};
             d.world[size_t(axis)] = float(sign);
-            auto const md         = unturnVec(d.world, xs, ys);
+            auto const md         = unturnVec(d.world, partPlace);
             d.m                   = 0;
             for (int i = 1; i < 3; ++i)
                 if (std::abs(md[size_t(i)]) > std::abs(md[size_t(d.m)])) d.m = i;
@@ -7740,7 +7741,7 @@ void StudioApp::importPbr(fs::path const& dir) { m->pbrImportFrom(dir); }
 bool StudioApp::scanVanilla(fs::path const& out) {
     auto& a = *m;
     std::vector<std::string> blocks;
-    for (auto const& [b, v] : java::mappings()) blocks.push_back(b);
+    for (auto const table = java::mappings(); auto const& [b, v] : *table) blocks.push_back(b);
     std::sort(blocks.begin(), blocks.end());
     std::string text;
     for (auto const& b : blocks) {

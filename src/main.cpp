@@ -18,6 +18,7 @@
 #include "Manual.h"
 #include "StudioApp.h"
 #include "StudioText.h"
+#include "Tables.h"
 #include "BedrockVanilla.h"
 #include "PackKit.h"
 #include "Settings.h"
@@ -337,6 +338,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         }
         return ok ? 0 : 1;
     }
+    bool const tables = loadTables();
     if (args.rules) { // <pack> --rules <report file>: the settings forms of its rule files, read and written back
         OpenError     err{};
         auto          pack = args.open ? openPack(*args.open, err) : std::nullopt;
@@ -424,6 +426,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     StudioApp app;
     gApp = &app;
+    if (!tables && !args.shot && !args.script && !args.exportWeb) {
+        Lang const l = language();
+        MessageBoxW(hwnd, l == Lang::Hant ? L"方塊對照表讀不出來，方塊清單會是空的。原因在 %LOCALAPPDATA%\\TesseraStudio\\studio.log。"
+                        : l == Lang::Hans ? L"方块对照表读不出来，方块列表会是空的。原因在 %LOCALAPPDATA%\\TesseraStudio\\studio.log。"
+                                          : L"The block tables could not be read: no block can be listed. The reason is in %LOCALAPPDATA%\\TesseraStudio\\studio.log.",
+                    L"Tessera Studio", MB_ICONWARNING);
+    }
     app.init(hwnd, gDevice, gContext);
     if (args.lang == "zh_Hant") setLanguage(Lang::Hant);
     else if (args.lang == "zh_Hans") setLanguage(Lang::Hans);

@@ -21,6 +21,13 @@ end
 -- Same compiler as Tessera (clang-cl).
 set_toolchains("clang-cl")
 
+-- StructGen: the library behind Tessera's block tables, and the tables. Fetched once by Tessera's own script
+-- (external/Tessera/tools/fetch_structgen.ps1); TESSERA_SG_ROOT points at another copy.
+local function tesseraDir()
+    local t = get_config("tessera") or "external/Tessera"
+    return path.is_absolute(t) and t or path.join(os.projectdir(), t)
+end
+
 target("tessera_studio")
     set_kind("binary")
     set_basename("TesseraStudio")
@@ -33,8 +40,43 @@ target("tessera_studio")
     add_files("src/*.cpp")
     add_files("src/app.rc") -- program icon
     on_load(function (target)
-        local t = get_config("tessera") or "external/Tessera"
-        if not path.is_absolute(t) then t = path.join(os.projectdir(), t) end
+        import("core.base.bytes")
+        local t  = tesseraDir()
+        local sg = os.getenv("TESSERA_SG_ROOT") or path.join(t, "third_party", "StructGen")
+        assert(os.isfile(path.join(sg, "StructGen.lib")), "StructGen is missing in " .. sg .. ": run tools/fetch_structgen.ps1 of Tessera")
+        target:add("includedirs", path.join(sg, "include"))
+        target:add("links", path.join(sg, "StructGen.lib"))
+
+        -- The tables travel in the program: "<hash>\n", then "<size> <path>\n" and the bytes of each (src/Tables.cpp).
+        local files = {{path.join(t, "versions", "java", "profiles.json"), "versions/java/profiles.json"}}
+        local map   = path.join(sg, "data", "blockmap")
+        table.insert(files, {path.join(map, "release_targets.json"), "versions/blockmap/release_targets.json"})
+        local releases = os.files(path.join(map, "releases", "**"))
+        table.sort(releases)
+        for _, f in ipairs(releases) do
+            table.insert(files, {f, "versions/blockmap/" .. path.relative(f, map):gsub("\\", "/")})
+        end
+        local parts = {}
+        for _, f in ipairs(files) do
+            local data = io.readfile(f[1], {encoding = "binary"})
+            table.insert(parts, #data .. " " .. f[2] .. "\n" .. data)
+        end
+        local all = table.concat(parts)
+        local key = hash.sha256(bytes(all)):sub(1, 16)
+        local gen = target:autogendir()
+        os.mkdir(gen)
+        local function put(name, content)
+            local out = path.join(gen, name)
+            if not os.isfile(out) or io.readfile(out, {encoding = "binary"}) ~= content then
+                io.writefile(out, content, {encoding = "binary"})
+            end
+            return out
+        end
+        local packed = put("tables-" .. key .. ".bin", key .. "\n" .. all)
+        target:add("files", put("tables.rc", 'BLOCKTABLES RCDATA "' .. packed:gsub("\\", "/") .. '"\n'))
+        put("TesseraBakeId.h", '#pragma once\n#define TESSERA_BAKE_ID "studio"\n') -- only the mod keeps bakes
+        target:add("includedirs", gen)
+
         target:add("includedirs", path.join(t, "src"), path.join(t, "include"), path.join(t, "third_party"), "src")
         target:add("files", path.join(t, "src/core/java/*.cpp"), path.join(t, "src/core/item/*.cpp"),
             path.join(t, "src/core/ctm/*.cpp"), path.join(t, "src/ui/Fonts.cpp"), path.join(t, "src/ui/OreTheme.cpp"))

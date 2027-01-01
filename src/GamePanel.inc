@@ -159,7 +159,7 @@
         if (bedrock.starts_with("minecraft:")) bedrock.erase(0, 10);
         std::optional<std::pair<std::string, State>> best;
         int bestScore = -1, bestVersion = -1;
-        for (auto const& [javaName, variants] : java::mappings())
+        for (auto const table = java::mappings(); auto const& [javaName, variants] : *table)
             for (auto const& [key, bed] : variants) {
                 if (bed.name != bedrock) continue;
                 State const want = parseKey(bed.states);
